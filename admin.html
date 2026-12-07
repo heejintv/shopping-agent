@@ -251,6 +251,8 @@
         <span id="geminiResult" class="check-res" hidden></span>
         <span id="geminiDetail" class="check-detail" aria-live="polite"></span>
       </div>
+      <div id="geminiDiag" class="check-detail" hidden></div>
+      <pre id="geminiPreview" class="check-detail" hidden style="white-space:pre-wrap;word-break:break-all;margin:6px 0 0"></pre>
     </section>
 
     <section class="panel" id="reportPanel">
@@ -524,6 +526,14 @@ const GEMINI_KIND = { token: "키·비밀값", limit: "사용량 한도", timeou
   location: "위치 차단 (중계 필요)", other: "기타" };
 const GEMINI_MODE = { proxy: "중계(Apps Script)", direct: "직접 호출" };
 
+function showGeminiDiag(p) {
+  $("geminiDiag").hidden = $("geminiPreview").hidden = !p;
+  if (!p) return;
+  const redirect = p.redirects ? `리다이렉트 ${p.redirects}회 따라감 → ${p.final_host || "?"}` : "리다이렉트 없음";
+  $("geminiDiag").textContent = `중계 HTTP ${p.http_status} · Content-Type ${p.content_type || "없음"} · ${redirect}`;
+  $("geminiPreview").textContent = `응답 앞부분 (키·비밀값 가림): ${p.preview || "(비어 있음)"}`;
+}
+
 function showGemini(ok, detail) {
   const r = $("geminiResult");
   r.hidden = false;
@@ -536,6 +546,7 @@ async function geminiCheck() {
   const btn = $("geminiCheck");
   btn.disabled = true;
   btn.textContent = "확인 중…";
+  showGeminiDiag(null);
   try {
     const t = await token();
     if (!t) return showGate("관리자 계정으로 Pickit에 로그인한 뒤 다시 열어 주세요.");
@@ -546,6 +557,7 @@ async function geminiCheck() {
     if (res.status === 401) return showGate("로그인이 만료됐어요. Pickit에서 다시 로그인해 주세요.");
     if (res.status === 403) return showGate("이 계정은 관리자 권한이 없어요.");
     if (!res.ok) return showGemini(false, d.error || `서버 오류 (${res.status})`);
+    showGeminiDiag(d.proxy);
     const head = `${GEMINI_MODE[d.mode] || d.mode} · ${d.model} · 응답 ${fmtMs(d.ms)}`;
     if (d.ok) return showGemini(true, head);
     showGemini(false, `${head} · 에러 종류: ${GEMINI_KIND[d.error] || "기타"}${d.message ? ` (${d.message})` : ""}`);

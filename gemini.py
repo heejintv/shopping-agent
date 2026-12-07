@@ -14,7 +14,9 @@ import base64
 import json
 import os
 import re
+import threading
 import time
+import typing
 
 DEFAULT_MODEL = "gemini-3.5-flash-lite"  # 2.5 계열은 새 사용자에게 막혀 있음(404)
 
@@ -180,6 +182,52 @@ def rest_body(contents, config) -> dict:
     return body
 
 
+_diag = threading.local()   # 마지막 중계 응답 정보 (관리자 연결 확인용, 요청 스레드마다 따로)
+
+
+def last_proxy_diag() -> dict | None:
+    return getattr(_diag, "last", None)
+
+
+def _sub_model(ann):
+    """필드 타입(Optional·list 포함)에서 pydantic 모델 클래스를 찾는다. dict 값은 그대로 둠(함수 인자 등)."""
+    import pydantic
+    if isinstance(ann, type):
+        return ann if issubclass(ann, pydantic.BaseModel) else None
+    if typing.get_origin(ann) is dict:
+        return None
+    for a in typing.get_args(ann):
+        m = _sub_model(a)
+        if m:
+            return m
+    return None
+
+
+def strip_unknown(cls, data):
+    """SDK 모델이 모르는 필드를 지운다. genai 모델은 extra='forbid'라 Gemini가 새 필드를 보내면 ValidationError가 남
+    (SDK도 직접 호출할 때 같은 방식으로 지움)."""
+    if isinstance(data, list):
+        return [strip_unknown(cls, d) for d in data]
+    if not isinstance(data, dict):
+        return data
+    fields = {}
+    for name, f in cls.model_fields.items():
+        fields[name] = fields[f.alias or name] = f
+    out = {}
+    for k, v in data.items():
+        f = fields.get(k)
+        if f is not None:
+            m = _sub_model(f.annotation)
+            out[k] = strip_unknown(m, v) if m else v
+    return out
+
+
+def _preview(text: str) -> str:
+    """응답 앞 300자 (키·비밀값은 가린 뒤 자름)."""
+    import claude_errors
+    return claude_errors.mask((text or "")[:2000])[:300]
+
+
 class _ProxyModels:
     def __init__(self, url: str, secret: str, timeout: int):
         self.url, self.secret, self.timeout = url, secret, timeout
@@ -193,13 +241,17 @@ class _ProxyModels:
         payload = {"secret": self.secret, "model": model, "request": rest_body(contents, config)}
         # Apps Script는 302로 결과 주소로 보냄 → 따라가야 함 (httpx는 POST→GET으로 바꿔서 따라감)
         resp = httpx.post(self.url, json=payload, timeout=self.timeout, follow_redirects=True)
+        _diag.last = {"http_status": resp.status_code, "content_type": resp.headers.get("content-type"),
+                      "redirects": len(resp.history), "final_host": resp.url.host if resp.history else None,
+                      "preview": _preview(resp.text)}
         try:
             out = resp.json()
         except ValueError:
             out = None
         if not isinstance(out, dict) or "status" not in out:
             raise EngineError(f"Gemini 중계(Apps Script) 응답이 올바르지 않아요 (HTTP {resp.status_code}). "
-                              "배포 주소와 '모든 사용자' 접근 설정을 확인하세요.", resp.status_code if resp.status_code >= 400 else 502)
+                              "배포 주소와 '모든 사용자' 접근 설정을 확인하세요.", resp.status_code if resp.status_code >= 400 else 502,
+                              kind="other")
         status, body = int(out.get("status") or 0), out.get("body")
         err = (body or {}).get("error") if isinstance(body, dict) else None
         if status == 401 and isinstance(err, dict) and err.get("status") == "PROXY_UNAUTHORIZED":
@@ -207,7 +259,12 @@ class _ProxyModels:
         if status != 200:
             cls = errors.ServerError if status >= 500 else errors.ClientError
             raise cls(status, body if isinstance(body, dict) else {"error": {"code": status, "message": str(body)[:300]}})
-        return types.GenerateContentResponse.model_validate_json(json.dumps(body))
+        try:
+            return types.GenerateContentResponse.model_validate_json(
+                json.dumps(strip_unknown(types.GenerateContentResponse, body)))
+        except ValueError as e:   # pydantic ValidationError도 ValueError
+            raise EngineError("Gemini 중계 응답을 해석하지 못했어요 (형식 오류). 관리자 연결 확인의 응답 앞부분을 보세요.",
+                              kind="other") from e
 
 
 class _ProxyClient:
@@ -341,8 +398,9 @@ def step_call(system: str, contents: list[dict], tools: dict, timeout: int, usag
 
 
 def check(timeout: int = 30) -> dict:
-    """관리자 "Gemini 연결 확인": 아주 짧은 호출 한 번 → {ok, mode, model, ms, error(종류), message}."""
+    """관리자 "Gemini 연결 확인": 아주 짧은 호출 한 번 → {ok, mode, model, ms, error(종류), message, proxy}."""
     import claude_errors
+    _diag.last = None
     t = time.time()
     out = {"mode": mode(), "model": model_name()}
     try:
@@ -351,4 +409,5 @@ def check(timeout: int = 30) -> dict:
     except EngineError as e:
         out.update(ok=False, error=claude_errors.error_kind(e), message=str(e))
     out["ms"] = round((time.time() - t) * 1000)
+    out["proxy"] = last_proxy_diag() if out["mode"] == "proxy" else None   # HTTP 상태·Content-Type·리다이렉트·응답 앞부분
     return out

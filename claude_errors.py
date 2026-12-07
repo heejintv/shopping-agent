@@ -28,6 +28,7 @@ _SECRET_RE = [
     re.compile(r"sk-ant-[A-Za-z0-9_\-]+"),
     re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._\-]+"),
     re.compile(r"(?i)((?:token|key|secret|authorization)[\"']?\s*[:=]\s*[\"']?)[^\s\"',}]+"),
+    re.compile(r"AIza[0-9A-Za-z_\-]{30,}"),                                # Google API 키
     re.compile(r"eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+"),   # JWT
     re.compile(r"\b[A-Za-z0-9_\-]{40,}\b"),                                 # 긴 무작위 문자열
 ]
@@ -38,7 +39,9 @@ def error_kind(e: BaseException) -> str:
     · db(회원 DB) · other."""
     if type(e).__name__ == "MemberError":
         return "db"
-    if getattr(e, "kind", None) == "location" or re.search(r"location is not supported", str(e.__cause__ or ""), re.I):
+    if type(e).__name__ == "EngineError" and getattr(e, "kind", None):   # gemini가 직접 정한 종류 (location·other)
+        return e.kind
+    if re.search(r"location is not supported", str(e.__cause__ or ""), re.I):
         return "location"
     if "timeout" in type(e).__name__.lower() or "timeout" in type(e.__cause__).__name__.lower():
         return "timeout"

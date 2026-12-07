@@ -45,6 +45,8 @@ def text_body(text, tokens=10):
 class FakeResp:
     def __init__(self, data, status_code=200):
         self.data, self.status_code = data, status_code
+        self.headers = {"content-type": "application/json; charset=utf-8"}
+        self.history, self.text = [], data if isinstance(data, str) else json.dumps(data)
 
     def json(self):
         if isinstance(self.data, str):
@@ -126,6 +128,66 @@ class ProxyCallTest(unittest.TestCase):
         with self.proxy(text_body("완료했어요")):
             out = gemini.step_call("sys", [{"role": "user", "parts": [{"text": "hi"}]}], {"logout": ("x", None)}, 5)
         self.assertEqual(out, {"type": "text", "text": "완료했어요"})
+
+    def test_unknown_fields_ignored(self):
+        """Gemini가 SDK가 모르는 필드를 보내도 ValidationError 없이 읽음 (실제로 났던 오류)."""
+        body = text_body("OK", 6)
+        body["usageMetadata"].update(promptTokensDetails=[{"modality": "TEXT", "tokenCount": 5, "newX": 1}], brandNew=2)
+        body["candidates"][0].update(newCandidateField={"a": 1})
+        body["candidates"][0]["content"]["parts"][0]["newPartField"] = True
+        body.update(modelVersion="m", responseId="r", someNewTopField={})
+        usage = {}
+        with self.proxy(body):
+            self.assertEqual(gemini.chat_gemini("s", "p", 5, usage), "OK")
+        self.assertEqual(usage["tokens"], 6)
+
+    def test_function_args_kept_with_unknown_fields(self):
+        reply = {"candidates": [{"content": {"role": "model", "parts": [
+            {"functionCall": {"name": "search", "args": {"query": "q", "nested": {"x": 1}}, "id": "c1", "newF": 1}}]}}]}
+        with self.proxy(reply):
+            out = gemini.step_call("sys", [{"role": "user", "parts": [{"text": "hi"}]}], {"search": ("x", None)}, 5)
+        self.assertEqual(out["args"], {"query": "q", "nested": {"x": 1}})   # 함수 인자(dict)는 지우지 않음
+
+    def test_follows_apps_script_redirect(self):
+        """실제 httpx로: POST /exec → 302 → GET script.googleusercontent.com 결과를 읽음."""
+        seen = []
+
+        def handler(request):
+            seen.append((request.method, request.url.host))
+            if request.url.host == "script.google.com":
+                return httpx.Response(302, headers={"Location": "https://script.googleusercontent.com/macros/echo?k=1"})
+            return httpx.Response(200, json={"status": 200, "body": text_body("OK")},
+                                  headers={"content-type": "application/json; charset=utf-8"})
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        with mock.patch("httpx.post", side_effect=lambda url, **kw: client.post(url, **kw)):
+            d = gemini.check()
+        self.assertEqual(seen, [("POST", "script.google.com"), ("GET", "script.googleusercontent.com")])
+        self.assertTrue(d["ok"], d)
+        self.assertEqual(d["proxy"]["http_status"], 200)
+        self.assertEqual(d["proxy"]["redirects"], 1)
+        self.assertEqual(d["proxy"]["final_host"], "script.googleusercontent.com")
+        self.assertTrue(d["proxy"]["content_type"].startswith("application/json"))
+
+    def test_check_diag_masks_secrets(self):
+        key = "AIza" + "B" * 35
+        html = f"<html>오류 {key} proxy-secret-123 " + "x" * 500
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "other-key-value"}), self.proxy(FakeResp(html)):
+            d = gemini.check()
+        self.assertFalse(d["ok"])
+        self.assertEqual(d["error"], "other")   # 키·비밀값으로 잘못 분류하지 않음
+        p = d["proxy"]
+        self.assertEqual(p["http_status"], 200)
+        self.assertLessEqual(len(p["preview"]), 300)
+        self.assertTrue(p["preview"].startswith("<html>오류"))
+        self.assertNotIn(key, p["preview"])
+        self.assertNotIn("proxy-secret-123", p["preview"])
+
+    def test_validation_error_is_other(self):
+        bad = {"candidates": [{"content": {"role": "model", "parts": [{"text": 123}]}}]}   # text가 숫자
+        with self.proxy(bad):
+            d = gemini.check()
+        self.assertEqual((d["ok"], d["error"]), (False, "other"))
+        self.assertIn("형식 오류", d["message"])
 
     def test_status_codes_pass_through(self):
         for status, code in ((429, 429), (503, 503), (403, 403)):
@@ -236,6 +298,7 @@ class AdminGeminiCheckTest(unittest.TestCase):
         self.assertEqual(r.headers["Cache-Control"], "no-store")
         self.assertEqual((d["ok"], d["mode"], d["error"]), (True, "proxy", None))
         self.assertIsInstance(d["ms"], int)
+        self.assertIn("proxy", d)
         self.assertNotIn("비밀 답변", r.get_data(as_text=True))   # 답변 내용은 안 보냄
 
     def test_fail_direct_location(self):
