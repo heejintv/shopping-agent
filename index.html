@@ -2992,16 +2992,29 @@ $("watchList").addEventListener("click", e => {
   if (!fill) return;
   const a = watchAlerts.find(x => x.id === Number(fill.dataset.fill));
   if (!a) return;
-  const deal = dealQuery(a.title);   // intent.js: [쇼핑몰]·(가격/배송) 떼고, 용량·수량·모델 코드는 조건 칸으로
-  $("q").value = deal.query;        // 검색창·조건 칸만 채움 (자동 검색 안 함: 하루 검색 횟수를 쓰니까)
-  $("c").value = deal.condition;
+  const deal = dealQuery(a.title);   // intent.js: 핫딜가는 제목 끝 (가격/배송)에서
+  const fallback = dealShort(a.title);   // Gemini를 못 쓰면: 규칙으로 정리한 검색어의 앞 2단어
+  $("q").value = dealQueries.get(a.title) || fallback;   // 검색창만 채움 (자동 검색 안 함: 하루 검색 횟수를 쓰니까)
+  $("c").value = "";                 // 조건 칸은 비움 (맛·용량·수량이 들어가면 검색 결과가 안 나옴)
   $("dealHint").textContent = deal.price ? `뽐뿌 핫딜가 ${deal.price}` : "";
   $("dealHint").hidden = !deal.price;
   closeSheets();
   window.scrollTo({ top: 0, behavior: "smooth" });
   $("q").focus();
   watchMarkRead([a.id]);
+  if (!dealQueries.has(a.title)) fillDealQuery(a, fallback);
 });
+
+// [Pickit으로 비교하기] 검색어: 서버가 Gemini로 "브랜드 + 상품 종류"를 뽑음 (같은 제목은 서버·화면 둘 다 기억)
+const dealQueries = new Map();   // 제목 → 검색어
+async function fillDealQuery(a, fallback) {
+  try {
+    const d = await watchFetch(`/watch/my/alerts/${Number(a.id)}/query`, { method: "POST", body: "{}" });
+    if (!d.query) return;   // Gemini 실패: 앞 2단어 그대로
+    dealQueries.set(a.title, d.query);
+    if ($("q").value === fallback) $("q").value = d.query;   // 그 사이 직접 고쳤으면 건드리지 않음
+  } catch (_) { /* 앞 2단어 그대로 */ }
+}
 $("q").addEventListener("input", () => { $("dealHint").hidden = true; });   // 검색어를 고치면 핫딜가 안내는 숨김
 $("watchKwForm").addEventListener("submit", async e => {
   e.preventDefault();

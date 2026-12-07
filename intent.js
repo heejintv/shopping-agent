@@ -2,6 +2,7 @@
 // - isActionCommand: 입력이 "행동 명령"(⚡)인지 "상담 질문"(/chat)인지 키워드로만 판단 (Gemini 호출 없음)
 // - josa: 받침에 맞게 조사 붙이기 ("로지텍 K295" + 을/를 → "로지텍 K295를")
 // - matchOption: ⚡ ask_user 선택지 중 입력과 맞는 것 (없으면 null → 새 명령으로 처리)
+// - dealShort: Gemini 검색어가 없을 때 쓰는 짧은 검색어 (dealQuery 검색어의 앞 2단어)
 // - dealQuery: 핫딜 게시글 제목 → {query(검색어), condition(용량·수량·모델 코드), price(핫딜가)} (AI 없이 규칙으로)
 // - matchOptions: 여러 개 선택 입력 ("1, 3", "1번이랑 3번", "테팔이랑 리빙센스") → 맞는 선택지들
 (function (root) {
@@ -123,10 +124,16 @@
     return { query: query.slice(0, 100), condition: found.join(", ").slice(0, 100), price };
   }
 
+  // Gemini 검색어를 못 받았을 때: 규칙으로 정리한 검색어의 앞 2단어 ("밀레 남성 하펜 …" → "밀레 남성")
+  function dealShort(title) {
+    return dealQuery(title).query.split(" ").slice(0, 2).join(" ");
+  }
+
   root.dealQuery = dealQuery;
+  root.dealShort = dealShort;
   root.matchOptions = matchOptions;
   root.isActionCommand = isActionCommand;
   root.josa = josa;
   root.matchOption = matchOption;
-  if (typeof module !== "undefined" && module.exports) module.exports = { isActionCommand, josa, matchOption, matchOptions, dealQuery };
+  if (typeof module !== "undefined" && module.exports) module.exports = { isActionCommand, josa, matchOption, matchOptions, dealQuery, dealShort };
 })(typeof window !== "undefined" ? window : globalThis);

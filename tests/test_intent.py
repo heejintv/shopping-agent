@@ -155,3 +155,20 @@ class DealQueryTest(unittest.TestCase):
                              capture_output=True, text=True, check=True)
         for (title, q, c, price), got in zip(DEALS, json.loads(out.stdout)):
             self.assertEqual(got, {"query": q, "condition": c, "price": price}, title)
+
+
+SHORTS = [   # Gemini가 실패했을 때: 규칙으로 정리한 검색어의 앞 2단어
+    ("[롯데온] 그린비아 영양케어 구수한맛 200ml 24팩 (24,500원/무료)", "그린비아 영양케어"),
+    ("[롯데온] 밀레 남성 하펜 긴팔 집업 티셔츠 MUVFT421 (30,130원/무료)", "밀레 남성"),
+    ("[롯데온] 학가산김치 7kg (33,750원/무료)", "학가산김치"),
+]
+
+
+@unittest.skipUnless(NODE, "node가 없어요")
+class DealShortTest(unittest.TestCase):
+    def test_first_two_words(self):
+        script = ("const {dealShort} = require(process.argv[1]);"
+                  "console.log(JSON.stringify(JSON.parse(process.argv[2]).map(dealShort)));")
+        out = subprocess.run([NODE, "-e", script, str(ROOT / "intent.js"), json.dumps([t for t, _ in SHORTS])],
+                             capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(out.stdout), [q for _, q in SHORTS])

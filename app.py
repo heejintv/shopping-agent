@@ -1335,6 +1335,24 @@ def watch_delete_alert(alert_id):
     return (jsonify(ok=True, removed=n), 200) if n else (jsonify(error="알림을 찾지 못했어요."), 404)
 
 
+@app.post("/watch/my/alerts/<int:alert_id>/query")
+def watch_alert_query(alert_id):
+    """[Pickit으로 비교하기] 검색어: 내 알림 제목 → Gemini로 "브랜드 + 상품 종류" 2~4단어 (같은 제목은 기억).
+    아무 문장이나 Gemini로 보내지 못하게 내 알림 id만 받음. 실패하면 query=null → 화면이 규칙으로 정리."""
+    user, err = _watch_user()
+    if err:
+        return err
+    alert, err = _watch_call(lambda: watch.get_alert(user["id"], alert_id))
+    if err:
+        return err
+    if not alert:
+        return jsonify(error="알림을 찾지 못했어요."), 404
+    query, cached = watch.short_query(alert["title"])
+    if query is None:
+        app.logger.info("watch query fallback (alert %s)", alert_id)
+    return jsonify(query=query, cached=cached)
+
+
 @app.post("/watch/my/alerts/delete-read")
 def watch_delete_read():
     """[읽은 알림 지우기]: 내 알림 중 읽은 것 전부."""

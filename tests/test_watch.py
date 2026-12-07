@@ -341,13 +341,14 @@ class ScreenTest(unittest.TestCase):
 
     def test_compare_fills_only(self):
         i = self.html.index('const fill = e.target.closest("[data-fill]")')
-        block = self.html[i:i + 600]
+        block = self.html[i:i + 1200]
         self.assertIn('$("q").value', block)
         self.assertNotIn("requestSubmit", block)
         self.assertNotIn("doSearch", block)
         self.assertNotIn('$("f").submit', block)
         self.assertIn("dealQuery(a.title)", block)                     # 제목을 규칙으로 정리해서 채움
-        self.assertIn('$("c").value = deal.condition', block)
+        self.assertIn('$("c").value = "";', block)                       # 조건 칸은 비움
+        self.assertIn("dealShort(a.title)", block)                       # Gemini를 못 쓰면 앞 2단어
         self.assertIn("뽐뿌 핫딜가", block)
 
 
@@ -452,3 +453,80 @@ class DeleteTest(WatchBase):
         for s in ("이 키워드 알림 ${d.count}개도 지울까요?", "같이 지우기", "알림은 남기기", "읽은 알림 지우기",
                   "/watch/my/alerts/delete-read", "data-del=", "?with_alerts=1"):
             self.assertIn(s, html)
+
+
+# ---------- [Pickit으로 비교하기] 검색어 (Gemini는 가짜) ----------
+
+EXAMPLES = {   # 실제 뽐뿌 제목 → 가짜 Gemini 답
+    "[롯데온] 그린비아 영양케어 구수한맛 200ml 24팩 (24,500원/무료)": "그린비아 영양케어",
+    "[롯데온] 밀레 남성 하펜 긴팔 집업 티셔츠 MUVFT421 (30,130원/무료)": "밀레 집업 티셔츠",
+    "[롯데온] 학가산김치 7kg (33,750원/무료)": "학가산 김치",
+}
+
+
+class QueryTest(WatchBase):
+    def setUp(self):
+        super().setUp()
+        watch._query_cache.clear()
+        self.calls = []
+
+        def fake_gemini(system, prompt, timeout, usage=None, json_mode=False):
+            self.calls.append(prompt)
+            if self.fail:
+                raise watch.gemini.EngineError("Gemini 위치 차단", 400)
+            title = prompt.removeprefix("제목: ")
+            return json.dumps({"query": self.answer or EXAMPLES[title]}, ensure_ascii=False)
+
+        self.fail, self.answer = False, None
+        mock.patch.object(watch, "gemini_text", side_effect=fake_gemini).start()
+        self.add("김치")
+        self.add("김치", headers=OTHER)
+        for i, title in enumerate(EXAMPLES):
+            self.client.post("/watch/alerts", headers=N8N, json={"keyword": "김치", "title": title,
+                                                                 "link": f"https://ppomppu.co.kr/{i}", "posted_at": ""})
+
+    def ids(self, headers=GOOD):
+        return {a["title"]: a["id"] for a in self.client.get("/watch/my/alerts", headers=headers).get_json()["alerts"]}
+
+    def ask(self, alert_id, headers=GOOD):
+        return self.client.post(f"/watch/my/alerts/{alert_id}/query", json={}, headers=headers)
+
+    def test_three_examples(self):
+        ids = self.ids()
+        for title, want in EXAMPLES.items():
+            self.assertEqual(self.ask(ids[title]).get_json(), {"query": want, "cached": False}, title)
+        self.assertIn("브랜드 + 상품 종류", watch.QUERY_SYSTEM)
+        self.assertIn("맛·색상·용량·수량·모델 코드·쇼핑몰 이름·가격", watch.QUERY_SYSTEM)
+
+    def test_same_title_cached(self):
+        title = next(iter(EXAMPLES))
+        self.ask(self.ids()[title])
+        self.assertEqual(self.ask(self.ids()[title]).get_json(), {"query": "그린비아 영양케어", "cached": True})
+        self.assertEqual(self.ask(self.ids(OTHER)[title], headers=OTHER).get_json()["cached"], True)   # 다른 사람 같은 제목도
+        self.assertEqual(len(self.calls), 1)                                   # Gemini는 한 번만
+
+    def test_failure_returns_null_and_not_cached(self):
+        title = next(iter(EXAMPLES))
+        self.fail = True
+        self.assertEqual(self.ask(self.ids()[title]).get_json(), {"query": None, "cached": False})
+        self.fail = False
+        self.assertEqual(self.ask(self.ids()[title]).get_json()["query"], "그린비아 영양케어")   # 실패는 기억 안 함
+        self.assertEqual(len(self.calls), 2)
+
+    def test_bad_answers_rejected(self):
+        ids = list(self.ids().values())
+        for bad in ("그린비아 영양케어 구수한맛 200ml 24팩", "[롯데온] 그린비아", "24,500원", "", "https://x.com",
+                    "가 나 다 라 마"):
+            watch._query_cache.clear()
+            self.answer = bad or " "
+            self.assertIsNone(self.ask(ids[0]).get_json()["query"], bad)
+        self.assertEqual(watch.clean_query(" '학가산 김치' "), "학가산 김치")
+
+    def test_own_alert_only(self):
+        ids = self.ids()
+        theirs = self.ids(OTHER)
+        self.assertEqual(self.ask(next(iter(theirs.values()))).status_code, 404)   # 남의 알림 id로는 못 씀
+        self.assertEqual(self.ask(next(iter(ids.values())), headers={}).status_code, 401)
+        self.client.delete(f"/watch/my/alerts/{next(iter(ids.values()))}", headers=GOOD)
+        self.assertEqual(self.ask(next(iter(ids.values()))).status_code, 404)       # 지운 알림
+        self.assertEqual(self.calls, [])
