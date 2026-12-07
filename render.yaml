@@ -45,6 +45,8 @@ services:
         sync: false
       - key: REPORT_CRON_TOKEN    # 비밀: 매일 자동 보고서(GitHub Actions)용. GitHub Secrets와 같은 값 (32자 이상)
         sync: false
+      - key: WATCH_CRON_TOKEN     # 비밀: 핫딜 알림 n8n용 (헤더 X-Watch-Token과 같은 값, 32자 이상). 비우면 /watch/keywords·/watch/alerts 꺼짐
+        sync: false
       - key: SUPABASE_URL         # 로그인 확인용 (대시보드에서 입력)
         sync: false
       - key: SUPABASE_ANON_KEY

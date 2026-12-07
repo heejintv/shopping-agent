@@ -52,6 +52,7 @@ import daily_report
 import members
 import report_crew
 import stats
+import watch
 import gemini
 from gemini import EngineError, call_gemini
 from gemini import model_name as gemini_model
@@ -668,7 +669,7 @@ def cors(resp):
         # ngrok 무료 도메인의 경고 페이지를 건너뛰는 헤더를 브라우저가 보낼 수 있게 허용
         # Content-Type: 챗봇(/chat)이 JSON을 POST로 보냄, Authorization: 챗봇에 Supabase 로그인 토큰을 같이 보냄
         resp.headers["Access-Control-Allow-Headers"] = "ngrok-skip-browser-warning, Content-Type, Authorization"
-        resp.headers["Access-Control-Allow-Methods"] = "GET, POST"
+        resp.headers["Access-Control-Allow-Methods"] = "GET, POST, DELETE"   # DELETE: 관심 키워드 삭제
         resp.headers["Access-Control-Max-Age"] = "600"
         # GitHub Pages(공개 사이트)에서 http://localhost:5000 을 부를 때 크롬이 요구하는 헤더
         if request.headers.get("Access-Control-Request-Private-Network") == "true":
@@ -1206,6 +1207,123 @@ def me():
         app.logger.warning("me failed: %s", e)
         return jsonify(error=MEMBER_DOWN), 503
     return jsonify(out)
+
+
+# ---------- 관심 상품 핫딜 알림 (watch.py) ----------
+# n8n용: GET /watch/keywords, POST /watch/alerts — 헤더 X-Watch-Token = 환경변수 WATCH_CRON_TOKEN
+# 로그인 사용자용: /watch/my/keywords (목록·추가·삭제), /watch/my/alerts (목록·읽음)
+
+WATCH_TOKEN_MIN = 32
+
+
+def _watch_denied():
+    """X-Watch-Token이 WATCH_CRON_TOKEN과 같은지. 설정이 없거나 짧으면 기능을 끔 (503)."""
+    want = (os.environ.get("WATCH_CRON_TOKEN") or "").strip().encode()
+    if len(want) < WATCH_TOKEN_MIN:
+        return jsonify(error="핫딜 알림이 설정되지 않았어요."), 503
+    got = request.headers.get("X-Watch-Token", "").strip().encode("utf-8", "replace")
+    if not hmac.compare_digest(got, want):
+        return jsonify(error="권한이 없어요."), 401
+    return None
+
+
+def _watch_user():
+    """출처·로그인 확인 → (사용자, None) 또는 (None, 오류 응답)."""
+    origin = request.headers.get("Origin")
+    if origin and origin not in LOCAL_ORIGINS:
+        return None, (jsonify(error="허용되지 않은 출처예요."), 403)
+    return login_user()
+
+
+def _watch_call(fn):
+    """watch 함수 실행: 입력 오류는 400, Supabase 오류는 503."""
+    try:
+        return fn(), None
+    except watch.WatchError as e:
+        return None, (jsonify(error=str(e)), 400)
+    except members.MemberError as e:
+        app.logger.warning("watch failed: %s", e)
+        return None, (jsonify(error=MEMBER_DOWN), 503)
+
+
+@app.get("/watch/keywords")
+def watch_all_keywords():
+    """n8n용: 모든 사용자의 관심 키워드 (중복 없이, user_id·이메일 없이)."""
+    denied = _watch_denied()
+    if denied:
+        return denied
+    kws, err = _watch_call(watch.all_keywords)
+    return err or jsonify(keywords=kws)
+
+
+@app.post("/watch/alerts")
+def watch_post_alert():
+    """n8n용: {keyword, title, link, posted_at} → 그 키워드를 등록한 사용자마다 알림 저장."""
+    denied = _watch_denied()
+    if denied:
+        return denied
+    out, err = _watch_call(lambda: watch.save_alert(watch.clean_alert(request.get_json(silent=True))))
+    return err or jsonify(ok=True, **out)
+
+
+@app.get("/watch/my/keywords")
+def watch_my_keywords():
+    user, err = _watch_user()
+    if err:
+        return err
+    rows, err = _watch_call(lambda: watch.list_keywords(user["id"]))
+    return err or jsonify(keywords=rows, max=watch.MAX_KEYWORDS)
+
+
+@app.post("/watch/my/keywords")
+def watch_add_keyword():
+    user, err = _watch_user()
+    if err:
+        return err
+    body = request.get_json(silent=True)
+    out, err = _watch_call(lambda: watch.add_keyword(user["id"], (body or {}).get("keyword") if isinstance(body, dict) else None))
+    if err:
+        return err
+    row, added = out
+    return jsonify(ok=True, keyword=row, added=added), (201 if added else 200)
+
+
+@app.delete("/watch/my/keywords/<int:keyword_id>")
+def watch_remove_keyword(keyword_id):
+    user, err = _watch_user()
+    if err:
+        return err
+    n, err = _watch_call(lambda: watch.remove_keyword(user["id"], keyword_id=keyword_id))
+    if err:
+        return err
+    return (jsonify(ok=True, removed=n), 200) if n else (jsonify(error="키워드를 찾지 못했어요."), 404)
+
+
+@app.get("/watch/my/alerts")
+def watch_my_alerts():
+    user, err = _watch_user()
+    if err:
+        return err
+    out, err = _watch_call(lambda: watch.list_alerts(user["id"]))
+    if err:
+        return err
+    alerts, unread = out
+    return jsonify(alerts=alerts, unread=unread)
+
+
+@app.post("/watch/my/alerts/read")
+def watch_read_alerts():
+    """{ids: [1,2]} → 그 알림만, ids가 없으면 안 읽은 알림 전부 읽음 처리."""
+    user, err = _watch_user()
+    if err:
+        return err
+    body = request.get_json(silent=True)
+    ids = body.get("ids") if isinstance(body, dict) else None
+    if ids is not None and (not isinstance(ids, list) or len(ids) > 100
+                            or not all(isinstance(i, int) and not isinstance(i, bool) for i in ids)):
+        return jsonify(error="ids는 숫자 목록이어야 해요."), 400
+    n, err = _watch_call(lambda: watch.mark_read(user["id"], ids or None))
+    return err or jsonify(ok=True, updated=n)
 
 
 def require_admin():

@@ -1,6 +1,6 @@
 """챗봇 ⚡ ReAct 반복을 LangGraph StateGraph로 (서버가 상태를 들고 있음, 체크포인터 MemorySaver).
 
-    START → agent ─(functionCall)→ validate ─(통과)→ server_tool ──→ agent        (find_in_results·get_favorites·compare_favorites)
+    START → agent ─(functionCall)→ validate ─(통과)→ server_tool ──→ agent        (find_in_results·get_favorites·compare_favorites·*_watch_keyword(s))
               │                      │            └(add_favorite)→ approve → wait_client → agent
               │                      ├(통과)→ wait_client → agent                  (search·remove_favorite·open_favorites·ask_user)
               │                      ├(logout)→ approve("로그아웃할까요?" [예/아니요]) → END (화면이 기존 로그아웃 실행)
@@ -25,13 +25,16 @@ from langgraph.types import Command, interrupt
 import actions
 import chat
 import claude_errors
+import members
+import watch
 from gemini import step_call
 
 llm = step_call                 # Gemini 함수 호출 1번 (테스트에서 가짜로 바꿈)
 logger = logging.getLogger("react_graph")   # app.py가 Flask 로그(Render 로그)로 바꿔 끼움
 compare_answer = chat.answer    # compare_favorites 추천 문장 (기존 1:1 비교 모드, 숫자는 compare.py 검증)
 
-SERVER_TOOLS = {"find_in_results", "get_favorites", "compare_favorites"}
+WATCH_TOOLS = {"add_watch_keyword", "remove_watch_keyword", "list_watch_keywords"}   # 관심 상품 알림 (watch.py, DB)
+SERVER_TOOLS = {"find_in_results", "get_favorites", "compare_favorites"} | WATCH_TOOLS
 CLIENT_TOOLS = {"search", "add_favorite", "remove_favorite", "open_favorites", "ask_user"}
 ALREADY = "이미 찜한 상품이에요"
 SAVE_CANCELLED = "저장을 취소했어요. 찜 목록은 그대로예요."
@@ -462,6 +465,9 @@ def server_tool(state: State) -> dict:
         _log("find_in_results %s → %s", args, [(c["number"], c["name"], c["price"]) for c in resp["candidates"]])
     elif name == "get_favorites":
         resp = get_favorites(state)
+    elif name in WATCH_TOOLS:
+        resp, effects = watch_tool(state, name, args)
+        _log("%s %s → %s", name, args, resp.get("error") or resp.get("keywords"))
     elif name == "compare_favorites":
         resp, pending, items, result = compare_favorites(state, args.get("condition") or "")
         _log("compare_favorites %s → %s", args, [(i["name"], i["source"]) for i in items])
@@ -555,6 +561,30 @@ def wait_client(state: State) -> dict:
     if "favorites" in v:
         upd["favorites"] = v["favorites"]
     return upd
+
+
+def watch_tool(state, name: str, args: dict) -> tuple[dict, list]:
+    """관심 상품 알림 키워드 추가·삭제·목록 (DB). (functionResponse, effects). 바꿨으면 화면이 🔔 키워드를 다시 읽게."""
+    uid = state["user_id"]
+    try:
+        if name == "add_watch_keyword":
+            row, added = watch.add_keyword(uid, args["keyword"])
+            kws = [r["keyword"] for r in watch.list_keywords(uid)]
+            if not added:
+                return {"ok": True, "already": True, "keyword": row.get("keyword"), "keywords": kws,
+                        "message": "이미 알림을 건 키워드예요"}, []
+            return {"ok": True, "keyword": row.get("keyword"), "keywords": kws, "max": watch.MAX_KEYWORDS}, ["watch_changed"]
+        if name == "remove_watch_keyword":
+            n = watch.remove_keyword(uid, keyword=args["keyword"])
+            kws = [r["keyword"] for r in watch.list_keywords(uid)]
+            if not n:
+                return {"error": f"'{args['keyword']}' 알림 키워드가 없어요.", "keywords": kws}, []
+            return {"ok": True, "removed": watch.norm_keyword(args["keyword"]), "keywords": kws}, ["watch_changed"]
+        return {"keywords": [r["keyword"] for r in watch.list_keywords(uid)], "max": watch.MAX_KEYWORDS}, []
+    except watch.WatchError as e:
+        return {"error": str(e)}, []
+    except members.MemberError:
+        return {"error": "알림 키워드를 지금 확인할 수 없어요. 잠시 후 다시 해 주세요."}, []
 
 
 # ---------- 엣지 ----------

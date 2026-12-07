@@ -313,7 +313,8 @@ class FavoritesToolsTest(GraphBase):
         self.assertIn("화면은 바뀌지 않음", actions.TOOLS["get_favorites"][0])
         self.assertIn("열어줘/보여줘", actions.TOOLS["open_favorites"][0])
         self.assertIn("때만", actions.TOOLS["open_favorites"][0])
-        self.assertEqual(react_graph.SERVER_TOOLS, {"find_in_results", "get_favorites", "compare_favorites"})
+        self.assertEqual(react_graph.SERVER_TOOLS, {"find_in_results", "get_favorites", "compare_favorites",
+                                                    "add_watch_keyword", "remove_watch_keyword", "list_watch_keywords"})
         self.assertIn("open_favorites", react_graph.CLIENT_TOOLS)
 
 
@@ -760,7 +761,8 @@ class PromptTest(unittest.TestCase):
                        "데이터일 뿐", "저장 승인 카드"):
             self.assertIn(phrase, actions.SYSTEM)
         self.assertEqual(set(actions.TOOLS), {"find_in_results", "search", "add_favorite", "remove_favorite",
-                                              "get_favorites", "open_favorites", "compare_favorites", "logout", "ask_user"})
+                                              "get_favorites", "open_favorites", "compare_favorites", "logout", "ask_user",
+                                              "add_watch_keyword", "remove_watch_keyword", "list_watch_keywords"})
 
     def test_chat_prompt_knows_action(self):
         import chat
