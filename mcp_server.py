@@ -5,6 +5,8 @@ Claude Code가 프로젝트 .mcp.json으로 실행한다: .venv/bin/python mcp_s
 - Supabase는 조회(GET = select)만 한다. insert·update·delete 없음 (_select 하나로만 읽음)
 - 이메일은 읽지 않고, user_id는 짧은 가명(사용자#abc123)으로만 보여 준다. 검색어·명령은 개인정보를 가리고 앞 30자만
 - AI(Gemini·Claude) 호출 없음
+- Render API는 로그 조회(GET /v1/services/{id}, GET /v1/logs)만. 재배포·설정 변경 등 다른 API는 부르지 않는다.
+  RENDER_API_KEY·RENDER_SERVICE_ID는 .env에서 읽어 요청에만 쓰고, 결과에는 넣지 않는다 (로그 내용의 키·이메일도 가림)
 - stdio 방식이라 표준 출력(print)에는 아무것도 쓰지 않는다 (MCP 메시지가 깨짐)
 """
 
@@ -13,8 +15,9 @@ import json
 import os
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
@@ -25,6 +28,10 @@ TEXT_MAX = 30
 LOG_MAX = 50
 RUN_MAX = 50
 FAV_MAX = 50
+RENDER_LOG_MAX = 100       # Render /v1/logs 한 번에 최대 100건
+RENDER_MINUTES_MAX = 1440  # 최근 하루까지
+RENDER_MSG_MAX = 500
+RENDER_API = "https://api.render.com/v1"
 HTTP_TIMEOUT = 40   # Render 무료 서버는 깨어나는 데 30초쯤 걸림
 ACTIONS = ("search", "chat", "compare")
 STATUSES = ("ok", "cached", "limited", "cancelled", "timeout", "error")
@@ -44,6 +51,7 @@ def load_env(path: Path) -> None:
 
 load_env(BASE_DIR / ".env")   # 아래 모듈이 불러올 때 DATA_DIR 등을 읽으므로 먼저
 
+import claude_errors  # noqa: E402
 import daily_report  # noqa: E402
 import members  # noqa: E402
 from admin_stats import KST  # noqa: E402
@@ -285,6 +293,87 @@ def get_server_health() -> dict:
     except Exception as e:  # noqa: BLE001
         return _fail(e)
     return {"ok": True, "url": base, "health": _get_json(base + "/health"), "stats": _get_json(base + "/stats")}
+
+
+# ---------- Render 로그 (조회만) ----------
+
+_URL_QUERY = re.compile(r"(https?://[^\s?#\"']+)[?#][^\s\"']*")   # 링크의 ?쿼리는 토큰이 들어 있을 수 있어 통째로 가림
+
+
+def _render_conf() -> tuple[str, str]:
+    key = (os.environ.get("RENDER_API_KEY") or "").strip()
+    sid = (os.environ.get("RENDER_SERVICE_ID") or "").strip()
+    missing = [n for n, v in (("RENDER_API_KEY", key), ("RENDER_SERVICE_ID", sid)) if not v]
+    if missing:
+        raise ValueError(f".env에 {', '.join(missing)}가 없어요.")
+    return key, sid
+
+
+def _render_get(path: str, params: list[tuple[str, str]] | None = None):
+    """Render API 조회(GET)만. 이 파일에서 Render API를 부르는 곳은 여기뿐. 키는 Authorization 헤더에만."""
+    key, _ = _render_conf()
+    url = RENDER_API + path + ("?" + urllib.parse.urlencode(params) if params else "")
+    req = urllib.request.Request(url, method="GET", headers={
+        "Accept": "application/json", "Authorization": f"Bearer {key}", "User-Agent": "pickit-dev-mcp"})
+    try:
+        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
+            return json.loads(resp.read().decode("utf-8") or "null")
+    except urllib.error.HTTPError as e:   # 응답 본문은 읽지 않음
+        hint = {401: " (API 키 확인)", 403: " (권한 없음)", 404: " (서비스 ID 확인)", 429: " (요청이 너무 많아요)"}.get(e.code, "")
+        raise ValueError(f"Render API 오류 HTTP {e.code}{hint}") from None
+    except (urllib.error.URLError, TimeoutError, OSError):
+        raise ValueError("Render API에 연결하지 못했어요.") from None
+    except ValueError:
+        raise ValueError("Render API 응답이 JSON이 아니에요.") from None
+
+
+def _render_mask(text) -> str:
+    """로그 한 줄에서 키·토큰·이메일·전화번호·링크 쿼리를 가리고 앞 500자만."""
+    text = " ".join(str(text or "").split())
+    for name in ("RENDER_API_KEY", "RENDER_SERVICE_ID", "PICKIT_MY_USER_ID"):
+        value = (os.environ.get(name) or "").strip()
+        if len(value) >= 6:
+            text = text.replace(value, "***")
+    text = _URL_QUERY.sub(r"\1?***", text)
+    text = claude_errors.mask(text)
+    for pat, rep in daily_report._PII[1:]:   # [0]은 링크 전체 가리기라 제외 (쿼리는 위에서 가림)
+        text = pat.sub(rep, text)
+    return text[:RENDER_MSG_MAX]
+
+
+def _label(log: dict, name: str):
+    for lab in log.get("labels") or []:
+        if isinstance(lab, dict) and lab.get("name") == name:
+            return lab.get("value")
+    return None
+
+
+@mcp.tool(annotations=WEB_READ)
+def search_render_logs(keyword: str = "", minutes: int = 60, limit: int = 30) -> dict:
+    """Render의 pickit 서비스 로그를 최근 minutes분(최대 1440) 안에서 keyword로 검색해 최신순 최대 limit건(최대 100):
+    시각·레벨·종류·내용. 키워드를 비우면 전체. 내용의 키·토큰·이메일·전화번호는 가리고 앞 500자만.
+    Render API는 조회만 함 (재배포·설정 변경 없음)."""
+    keyword = " ".join(str(keyword or "").split())[:100]
+    mins = _clamp(minutes, 1, RENDER_MINUTES_MAX, 60)
+    n = _clamp(limit, 1, RENDER_LOG_MAX, 30)
+    try:
+        _, sid = _render_conf()
+        owner = (_render_get(f"/services/{urllib.parse.quote(sid, safe='')}") or {}).get("ownerId")
+        if not owner:
+            raise ValueError("Render 서비스 정보에서 소유자를 찾지 못했어요.")
+        end = datetime.now(timezone.utc)
+        params = [("ownerId", owner), ("resource", sid), ("direction", "backward"), ("limit", str(n)),
+                  ("startTime", (end - timedelta(minutes=mins)).isoformat()), ("endTime", end.isoformat())]
+        if keyword:
+            params.append(("text", keyword))
+        data = _render_get("/logs", params) or {}
+    except Exception as e:  # noqa: BLE001
+        return _fail(e)
+    logs = [{"at": x.get("timestamp"), "level": _label(x, "level"), "type": _label(x, "type"),
+             "message": _render_mask(x.get("message"))}
+            for x in (data.get("logs") or [])[:n] if isinstance(x, dict)]
+    return {"ok": True, "keyword": keyword, "minutes": mins, "count": len(logs),
+            "has_more": bool(data.get("hasMore")), "logs": logs}
 
 
 if __name__ == "__main__":

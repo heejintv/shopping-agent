@@ -4,6 +4,7 @@
 - Supabase 키가 도구 결과에 절대 안 나옴 (오류일 때도)
 - 이메일·user_id 가림, 검색어·명령 앞 30자, 최대 건수 제한
 - 보고서 요약·실행 기록·내 찜·서버 상태
+- Render 로그 검색: GET만, Render 키·서비스 ID가 결과에 안 나옴, 로그 속 키·이메일 가림
 
 실행: python -m unittest discover -s tests -v
 """
@@ -28,6 +29,9 @@ except ImportError:   # mcp 패키지가 없으면 건너뜀
     mcp_server = None
 
 SECRET = "sb_secret_TEST_DO_NOT_LEAK_123"
+RENDER_KEY = "rnd_TESTrenderKEYdoNOTleak99"
+SERVICE_ID = "srv-testservice123"
+OWNER_ID = "tea-testowner456"
 UID = "11111111-2222-3333-4444-555555555555"
 
 
@@ -51,7 +55,8 @@ class McpServerTest(unittest.TestCase):
         self.web = {}           # 경로(/health) → 응답
         self.reqs = []          # (method, url, headers)
         env = {"SUPABASE_URL": "https://fake.supabase.co", "SUPABASE_SERVICE_KEY": SECRET,
-               "PICKIT_MY_USER_ID": "", "PICKIT_RENDER_URL": "", "GEMINI_DAILY_LIMIT": "0"}
+               "PICKIT_MY_USER_ID": "", "PICKIT_RENDER_URL": "", "GEMINI_DAILY_LIMIT": "0",
+               "RENDER_API_KEY": RENDER_KEY, "RENDER_SERVICE_ID": SERVICE_ID}
         p = mock.patch.dict(os.environ, env)
         p.start()
         self.addCleanup(p.stop)
@@ -88,7 +93,8 @@ class McpServerTest(unittest.TestCase):
     def test_tools_registered_read_only(self):
         tools = asyncio.run(mcp_server.mcp.list_tools())
         self.assertEqual({t.name for t in tools}, {"get_usage_stats", "list_recent_logs", "get_latest_report",
-                                                   "list_report_runs", "list_my_recent_favorites", "get_server_health"})
+                                                   "list_report_runs", "list_my_recent_favorites", "get_server_health",
+                                                   "search_render_logs"})
         for t in tools:
             self.assertTrue(t.annotations.readOnlyHint, t.name)
             self.assertFalse(t.annotations.destructiveHint, t.name)
@@ -219,6 +225,73 @@ class McpServerTest(unittest.TestCase):
         self.assertFalse(any("/rest/v1/" in u for _, u, _ in self.reqs))   # Supabase는 안 부름
         self.web["/stats"] = 503
         self.assertEqual(mcp_server.get_server_health()["stats"], {"ok": False, "status": 503, "error": "HTTP 503"})
+
+    # ---------- Render 로그 ----------
+
+    def render_setup(self, logs):
+        self.web[f"/v1/services/{SERVICE_ID}"] = {"id": SERVICE_ID, "ownerId": OWNER_ID, "name": "pickit"}
+        self.web["/v1/logs"] = {"hasMore": True, "logs": logs}
+
+    def test_render_logs_search(self):
+        self.render_setup([
+            {"id": "1", "timestamp": "2026-12-07T01:00:00Z", "message": "Gemini error: User location is not supported",
+             "labels": [{"name": "level", "value": "error"}, {"name": "type", "value": "app"}]},
+            {"id": "2", "timestamp": "2026-12-07T00:59:00Z", "message": "ok", "labels": []},
+        ])
+        r = mcp_server.search_render_logs("location", minutes=99999, limit=999)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual((r["minutes"], r["count"], r["has_more"]), (1440, 2, True))
+        self.assertEqual(r["logs"][0], {"at": "2026-12-07T01:00:00Z", "level": "error", "type": "app",
+                                        "message": "Gemini error: User location is not supported"})
+        self.assertIsNone(r["logs"][1]["level"])
+        url = [u for _, u, _ in self.reqs if "/v1/logs?" in u][-1]
+        self.assertTrue(url.startswith("https://api.render.com/v1/logs?"))
+        q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+        self.assertEqual((q["ownerId"], q["resource"], q["text"], q["limit"], q["direction"]),
+                         (OWNER_ID, SERVICE_ID, "location", "100", "backward"))
+        mcp_server.search_render_logs("", minutes=0, limit=0)
+        url = [u for _, u, _ in self.reqs if "/v1/logs?" in u][-1]
+        q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+        self.assertNotIn("text", q)
+        self.assertEqual(q["limit"], "1")
+
+    def test_render_logs_get_only_and_no_secrets(self):
+        self.render_setup([{"timestamp": "t", "labels": [], "message":
+            f"key={RENDER_KEY} svc {SERVICE_ID} Authorization: Bearer abc.def-123 sk-ant-oat01-XYZ123 "
+            "AIzaSyA1234567890abcdefghijklmnopqrstuv me@example.com 010-1234-5678 "
+            "https://x.example/cb?token=SECRETQ&a=1 " + "가" * 600}])
+        r = mcp_server.search_render_logs("x")
+        out = json.dumps(r, ensure_ascii=False)
+        for bad in (RENDER_KEY, SERVICE_ID, OWNER_ID, "abc.def-123", "sk-ant-oat01", "AIzaSy", "me@example.com",
+                    "1234-5678", "SECRETQ", "RENDER_API_KEY"):
+            self.assertNotIn(bad, out)
+        msg = r["logs"][0]["message"]
+        self.assertIn("[이메일]", msg)
+        self.assertIn("https://x.example/cb?***", msg)
+        self.assertLessEqual(len(msg), 500)
+        render = [(m, u, h) for m, u, h in self.reqs if "api.render.com" in u]
+        self.assertEqual({m for m, _, _ in render}, {"GET"})
+        self.assertEqual({urllib.parse.urlsplit(u).path for _, u, _ in render},
+                         {f"/v1/services/{SERVICE_ID}", "/v1/logs"})
+        self.assertTrue(all(h.get("Authorization") == f"Bearer {RENDER_KEY}" for _, _, h in render))
+        self.assertFalse(any(RENDER_KEY in str(h) for _, u, h in self.reqs if "api.render.com" not in u))
+        src = (ROOT / "mcp_server.py").read_text(encoding="utf-8")
+        for word in ("/deploys", "/restart", "/suspend", "/resume", "/env-vars", "/scale", "/jobs"):
+            self.assertNotIn(word, src)
+
+    def test_render_logs_errors(self):
+        self.render_setup([])
+        self.web["/v1/logs"] = 401
+        r = mcp_server.search_render_logs("x")
+        self.assertEqual(r, {"ok": False, "error": "Render API 오류 HTTP 401 (API 키 확인)"})
+        self.web[f"/v1/services/{SERVICE_ID}"] = 404
+        self.assertIn("서비스 ID", mcp_server.search_render_logs("x")["error"])
+        with mock.patch.dict(os.environ, {"RENDER_API_KEY": "", "RENDER_SERVICE_ID": ""}):
+            n = len(self.reqs)
+            r = mcp_server.search_render_logs("x")
+            self.assertFalse(r["ok"])
+            self.assertIn("RENDER_API_KEY, RENDER_SERVICE_ID", r["error"])
+            self.assertEqual(len(self.reqs), n)   # 키가 없으면 부르지 않음
 
     def test_mcp_json_registered(self):
         cfg = json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]["pickit"]
