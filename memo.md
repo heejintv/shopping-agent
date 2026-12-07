@@ -1,13 +1,13 @@
 # Pickit 최근 30일 기록 메모 (2026-11-07 ~ 2026-12-06, KST)
 
 작성: 2026-12-07. 오늘(12/07)은 하루가 끝나지 않아 뺐어요.
-데이터는 모두 pickit MCP 서버(stdio)를 거쳐 꺼냈고(호출 32번, `logs/mcp_calls.log`에 기록), 숫자는 아래 Python 코드로 계산했어요.
+데이터는 모두 pickit MCP 서버(stdio)를 거쳐 꺼냈고(호출 33번, `logs/mcp_calls.log`에 기록), 숫자는 아래 Python 코드로 계산했어요.
 
 | 도구 | 호출 | 받은 건수 |
 |---|---|---|
 | `get_usage_stats(date)` | 30번 (날짜마다 1번) | 30일 모두 성공, 오류 0 |
 | `list_report_runs(limit=50)` | 1번 | 33건 중 기간 안 30건 |
-| `list_recent_logs(action="chat", limit=50)` | 1번 | 50건 중 기간 안 ⚡ 35건 (10건은 12/07 기록) |
+| `list_recent_logs(action="chat", start, end, limit=50, offset)` | 2번 (페이지 2개) | 기간 안 chat 99건(중복 없음) 중 ⚡ 69건 |
 
 ## 1. 사실과 근거
 
@@ -30,10 +30,11 @@
 - 기타(원인 로그 없음 포함): **6건** — 검색 실패 6건 전부
 - 로그인·토큰, AI 사용량 한도, 시간 초과, AI 서버 장애, Gemini 위치 차단, 회원 DB 연결: 각 0건
 
-### ⚡ 잘 안 된 명령 종류별 건수 (`list_recent_logs` ⚡ 35건)
+### ⚡ 잘 안 된 명령 종류별 건수 (`list_recent_logs` ⚡ 69건 전부)
 
 - 30일 동안 ⚡ 명령은 69회(11/23 하루)이고, `status=error·timeout`인 실패는 0회예요(`get_usage_stats`).
-- 결과 종류(outcome)를 볼 수 있는 표본은 11/23 10:56~17:25 KST의 ⚡ **35건**(69회 중 약 51%)이에요.
+- 날짜 범위와 페이지로 11/23 09:41~17:25 KST의 ⚡ **69건을 모두** 받았어요. `get_usage_stats`의 69회와 같아요.
+- 잘 안 된 명령은 **3건**(69건 중 4.3%)이고 모두 11/23이에요. 처음 계산(35건 표본)과 같아요. 새로 받은 34건 중에는 잘 안 된 명령이 없어요.
 
 | 결과 | 건수 |
 |---|---|
@@ -42,7 +43,7 @@
 | 오류·검사 거부·되물음 후 취소·할 수 없다는 답변·반복 한도 초과 | 각 0 |
 | (참고) 성공 `ok` | 6 |
 | (참고) 도중에 떠났거나 진행 중 `waiting` | 2 |
-| (참고) 성공했지만 결과 종류 없음 | 24 |
+| (참고) 결과 종류(outcome) 없음 | **58** (69건 중 84.1%) |
 
 ### 보고서 실행 기록 (`list_report_runs` 기간 안 30건)
 
@@ -56,8 +57,7 @@
 
 - **검색 실패 6건의 실제 원인: 모름.** 6건 모두 "기타(원인 로그 없음 포함)"로 잡혀 있어서 원인 종류가 기록되지 않았어요.
 - **11/23 검색 2건의 상태: 모름.** 성공·캐시·실패가 아닌 2건이 한도(limited)인지 취소(cancelled)인지 이 도구 결과로는 구분할 수 없어요.
-- **11/23 ⚡ 명령 나머지 34회의 결과 종류: 모름.** `list_recent_logs`가 최대 50건까지만 돌려줘서 그날 10:56 KST 이전 기록은 받지 못했어요.
-- **결과 종류가 비어 있는 ⚡ 24건이 실제로 잘 됐는지: 모름.** 잘 안 된 명령이 실제보다 적게 잡혔을 수 있어요.
+- **결과 종류가 비어 있는 ⚡ 58건이 실제로 잘 됐는지: 모름.** ⚡ 69건 중 84.1%라서, 잘 안 된 명령 3건은 실제보다 적게 잡혔을 수 있어요. 새로 받은 34건(09:41~10:56 KST)은 모두 결과 종류가 비어 있어요. 왜 비었는지(그 시각에 기록 기능이 없었는지 등)도 모름이에요.
 - **11/21의 새 검색 평균 시간: 모름.** 값이 없어요(새로 검색해서 성공한 기록이 없는 것으로 보이지만 확인하지 않았어요).
 - **11/20 이전과 11/24~12/06에 사용이 0건인 이유: 모름.** 실제로 안 쓴 것인지 기록이 빠진 것인지 이 기록만으로는 알 수 없어요.
 - **11/23 16:16 이전의 보고서 실행 기록, 보고서 날짜 12/01의 실행 기록: 모름.** 기간 안에 해당 기록이 없어요.
@@ -79,6 +79,7 @@
 1. 12/07 이후 자동 실행이 성공하는지 `list_report_runs`로 확인해요(Gemini 중계가 12/07에 추가됨).
 2. 실패 이유를 "Gemini 오류"보다 자세히(위치 차단·키·한도) 남기는지 확인해요.
 3. 그다음은 검색 실패의 `error_kind` 기록이에요. 6건이 모두 "기타"라서 원인부터 남겨야 개선할 수 있어요.
+4. ⚡ 결과 종류(outcome)가 69건 중 58건 비어 있어요. 새 ⚡ 기록에 outcome이 빠짐없이 남는지 확인해요.
 
 ---
 
@@ -130,7 +131,15 @@ async def fetch():
         call = lambda name, args: s.call_tool(name, args)   # noqa: E731
         stats = {d.isoformat(): as_dict(await call("get_usage_stats", {"date": d.isoformat()})) for d in DAYS}
         runs = as_dict(await call("list_report_runs", {"limit": 50}))
-        chats = as_dict(await call("list_recent_logs", {"action": "chat", "limit": 50}))
+        logs, off, pages = [], 0, 0
+        while off is not None:   # 기간 안 chat 기록을 50건씩 끝까지 (next_offset이 null이면 끝)
+            page = as_dict(await call("list_recent_logs", {"action": "chat", "limit": 50, "offset": off,
+                                                           "start": DAYS[0].isoformat(), "end": END.isoformat()}))
+            if not page.get("ok"):
+                raise RuntimeError(f"list_recent_logs 실패: {page.get('error')}")
+            logs += page["logs"]
+            off, pages = page["next_offset"], pages + 1
+        chats = {"count": len(logs), "pages": pages, "logs": logs}
     return stats, runs, chats
 
 
@@ -158,11 +167,14 @@ def calc(stats, runs, chats):
     logs = chats.get("logs") or []
     cmds = [x for x in logs if x.get("kind") == "⚡" and in_period(x.get("at"))]
     result = lambda x: "error" if x.get("status") in ("error", "timeout") else x.get("outcome")   # noqa: E731
-    out["cmd_sample"] = {"logs": chats.get("count"), "after_period": sum(1 for x in logs if not in_period(x.get("at"))),
+    out["cmd_sample"] = {"logs": chats.get("count"), "pages": chats.get("pages"),
+                         "unique_ids": len({x.get("id") for x in logs}), "after_period": sum(1 for x in logs if not in_period(x.get("at"))),
                          "cmds": len(cmds), "newest": max((x["at"] for x in cmds), default=None),
                          "oldest": min((x["at"] for x in cmds), default=None),
                          "no_outcome_ok": sum(1 for x in cmds if x.get("status") == "ok" and not x.get("outcome"))}
     out["bad_cmds"] = Counter(BAD[result(x)] for x in cmds if result(x) in BAD)
+    out["bad_cmds_by_day"] = Counter(datetime.fromisoformat(x["at"]).astimezone(KST).date().isoformat()
+                                     for x in cmds if result(x) in BAD)
     out["cmd_results"] = Counter(str(result(x)) for x in cmds)
 
     rr = [x for x in runs.get("runs") or [] if in_period(x.get("at"))]
