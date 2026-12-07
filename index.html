@@ -494,10 +494,11 @@
               font-size: 14px; font-weight: 600; white-space: nowrap; box-shadow: var(--shadow); }
   .wish-btn:hover { border-color: var(--accent); color: var(--accent); }
   .wish-btn .hc { color: var(--accent); }
-  .top-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+  .top-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
 
   /* 로그인 */
-  .user-box { display: inline-flex; align-items: center; gap: 8px; }
+  /* 휴대폰(390px)에서 아이디·배지·로그아웃이 남은 폭보다 넓으면 줄을 바꿔 가로 넘침 방지 */
+  .user-box { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; min-width: 0; max-width: 100%; }
   .user-box[hidden], .wish-btn[hidden] { display: none; }
   .user-name { font-size: 14px; font-weight: 600; color: var(--muted); max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .sheet.auth { width: 380px; }
@@ -1249,6 +1250,8 @@ async function connect() {
   demoMode = false;
   serverReady = true;
   $("demo").style.display = "none";
+  // Render·ngrok의 /health는 unlimited=false, remaining=null이라 showRemaining만으로는 문구가 안 바뀜 → 연결됨을 먼저 표시
+  setStatus("🟢 검색 서버 연결됨", "ok");
   showRemaining(d);
   refreshUsage();
   loadRecent();
