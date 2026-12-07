@@ -129,7 +129,7 @@ class IntentFileTest(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertIn("isActionCommand", res.get_data(as_text=True))
         res.close()
-        self.assertIn('<script src="intent.js"></script>', (ROOT / "index.html").read_text(encoding="utf-8"))
+        self.assertRegex((ROOT / "index.html").read_text(encoding="utf-8"), r'<script src="intent\.js\?v=[0-9a-f]+"></script>')
 
 
 if __name__ == "__main__":
