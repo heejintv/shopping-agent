@@ -2,6 +2,7 @@
 // - isActionCommand: 입력이 "행동 명령"(⚡)인지 "상담 질문"(/chat)인지 키워드로만 판단 (Gemini 호출 없음)
 // - josa: 받침에 맞게 조사 붙이기 ("로지텍 K295" + 을/를 → "로지텍 K295를")
 // - matchOption: ⚡ ask_user 선택지 중 입력과 맞는 것 (없으면 null → 새 명령으로 처리)
+// - dealQueryWithin: 검색어를 최대 ms 기다리고, 늦거나 실패하면 대신 쓸 값 (한 번만 결과)
 // - dealShort: Gemini 검색어가 없을 때 쓰는 짧은 검색어 (dealQuery 검색어의 앞 2단어)
 // - dealQuery: 핫딜 게시글 제목 → {query(검색어), condition(용량·수량·모델 코드), price(핫딜가)} (AI 없이 규칙으로)
 // - matchOptions: 여러 개 선택 입력 ("1, 3", "1번이랑 3번", "테팔이랑 리빙센스") → 맞는 선택지들
@@ -129,11 +130,25 @@
     return dealQuery(title).query.split(" ").slice(0, 2).join(" ");
   }
 
+  // 검색어를 최대 ms만큼 기다림: fetchQuery()가 검색어를 주면 {query, source: "gemini"},
+  // 시간 초과·실패·빈 값이면 {query: fallback, source: "fallback"}. 결과는 한 번만 (늦게 온 답은 무시)
+  function dealQueryWithin(fetchQuery, fallback, ms) {
+    return new Promise(resolve => {
+      let done = false;
+      const finish = (query, source) => { if (!done) { done = true; clearTimeout(timer); resolve({ query, source }); } };
+      const timer = setTimeout(() => finish(fallback, "fallback"), ms);
+      Promise.resolve().then(fetchQuery).then(
+        q => (typeof q === "string" && q.trim() ? finish(q.trim(), "gemini") : finish(fallback, "fallback")),
+        () => finish(fallback, "fallback"));
+    });
+  }
+
+  root.dealQueryWithin = dealQueryWithin;
   root.dealQuery = dealQuery;
   root.dealShort = dealShort;
   root.matchOptions = matchOptions;
   root.isActionCommand = isActionCommand;
   root.josa = josa;
   root.matchOption = matchOption;
-  if (typeof module !== "undefined" && module.exports) module.exports = { isActionCommand, josa, matchOption, matchOptions, dealQuery, dealShort };
+  if (typeof module !== "undefined" && module.exports) module.exports = { isActionCommand, josa, matchOption, matchOptions, dealQuery, dealShort, dealQueryWithin };
 })(typeof window !== "undefined" ? window : globalThis);

@@ -530,3 +530,40 @@ class QueryTest(WatchBase):
         self.client.delete(f"/watch/my/alerts/{next(iter(ids.values()))}", headers=GOOD)
         self.assertEqual(self.ask(next(iter(ids.values()))).status_code, 404)       # 지운 알림
         self.assertEqual(self.calls, [])
+
+
+class DealFillScreenTest(unittest.TestCase):
+    """[Pickit으로 비교하기]: 최종 검색어를 한 번만 넣음 (기다리는 동안 비우고 잠금, 사용자가 손대면 덮어쓰지 않음)."""
+
+    @classmethod
+    def setUpClass(cls):
+        html = (ROOT / "index.html").read_text(encoding="utf-8")
+        i = html.index('const fill = e.target.closest("[data-fill]")')
+        cls.block = html[i:html.index('$("q").addEventListener("input"', i)]
+
+    def test_no_fallback_first(self):
+        self.assertNotIn("|| fallback", self.block)                        # 앞 2단어를 먼저 넣지 않음
+        self.assertEqual(self.block.count('$("q").value = query'), 1)      # 넣는 곳은 show() 한 곳
+        self.assertIn("dealQueryWithin(() => fetchDealQuery(a), fallback, DEAL_WAIT_MS)", self.block)
+        self.assertIn("const DEAL_WAIT_MS = 3000;", self.block)
+
+    def test_wait_state(self):
+        for s in ('q.value = "";', 'q.placeholder = "검색어 정리 중…";', "q.readOnly = true;", '$("btn").disabled = true;',
+                  '$("btn").disabled = dealWait.btnWas;', "q.readOnly = false;"):
+            self.assertIn(s, self.block)
+        self.assertNotIn("q.disabled", self.block)                          # disabled면 클릭·입력 이벤트가 안 옴
+
+    def test_cached_skips_wait(self):
+        i = self.block.index("if (dealQueries.has(a.title)) return show(")
+        self.assertLess(i, self.block.index("startDealWait()"))
+
+    def test_user_takes_over(self):
+        self.assertIn('$("q").addEventListener("pointerdown", cancelDealWait);', self.block)
+        self.assertIn('$("q").addEventListener("keydown", cancelDealWait);', self.block)
+        self.assertIn("if (dealWait !== wait) return;", self.block)       # 잠금을 푼 뒤 온 결과로 덮어쓰지 않음
+
+    def test_price_with_final_query(self):
+        show = self.block[self.block.index("const show = query =>"):self.block.index("if (dealQueries.has(a.title))")]
+        self.assertIn("뽐뿌 핫딜가", show)
+        before = self.block[:self.block.index("const show = query =>")]
+        self.assertIn('$("dealHint").hidden = true;', before)              # 기다리는 동안은 숨김

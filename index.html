@@ -21,7 +21,7 @@
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%232563eb'/%3E%3Cstop offset='1' stop-color='%237c3aed'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M11 11V9a5 5 0 0 1 10 0v2' fill='none' stroke='url(%23g)' stroke-width='2.6' stroke-linecap='round'/%3E%3Cpath d='M6 11h20l-1.4 15.3A3 3 0 0 1 21.6 29H10.4a3 3 0 0 1-3-2.7z' fill='url(%23g)'/%3E%3Cpath d='M11.4 19.6l3.3 3.3 6-6.5' fill='none' stroke='%23fff' stroke-width='2.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
 <script src="config.js?v=def9382373"></script>
-<script src="intent.js?v=3e54049dc5"></script>
+<script src="intent.js?v=7571c75d12"></script>
 <!-- 로그인(Supabase). 버전을 고정해서 CDN이 바뀌어도 그대로 동작 -->
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <style>
@@ -2994,27 +2994,60 @@ $("watchList").addEventListener("click", e => {
   if (!a) return;
   const deal = dealQuery(a.title);   // intent.js: 핫딜가는 제목 끝 (가격/배송)에서
   const fallback = dealShort(a.title);   // Gemini를 못 쓰면: 규칙으로 정리한 검색어의 앞 2단어
-  $("q").value = dealQueries.get(a.title) || fallback;   // 검색창만 채움 (자동 검색 안 함: 하루 검색 횟수를 쓰니까)
+  cancelDealWait();                  // 이전에 기다리던 것은 버림
   $("c").value = "";                 // 조건 칸은 비움 (맛·용량·수량이 들어가면 검색 결과가 안 나옴)
-  $("dealHint").textContent = deal.price ? `뽐뿌 핫딜가 ${deal.price}` : "";
-  $("dealHint").hidden = !deal.price;
+  $("dealHint").hidden = true;
   closeSheets();
   window.scrollTo({ top: 0, behavior: "smooth" });
-  $("q").focus();
   watchMarkRead([a.id]);
-  if (!dealQueries.has(a.title)) fillDealQuery(a, fallback);
+  const show = query => {            // 최종 검색어를 한 번만 넣고 핫딜가도 그때 표시 (자동 검색 안 함)
+    $("q").value = query;
+    $("dealHint").textContent = deal.price ? `뽐뿌 핫딜가 ${deal.price}` : "";
+    $("dealHint").hidden = !deal.price;
+    $("q").focus();
+  };
+  if (dealQueries.has(a.title)) return show(dealQueries.get(a.title));   // 기억해 둔 결과: 기다리지 않음
+  const wait = startDealWait();
+  dealQueryWithin(() => fetchDealQuery(a), fallback, DEAL_WAIT_MS).then(r => {
+    if (dealWait !== wait) return;   // 그 사이 사용자가 검색창을 클릭·입력했거나 다른 알림을 누름 → 덮어쓰지 않음
+    endDealWait();
+    show(r.query);
+  });
 });
 
 // [Pickit으로 비교하기] 검색어: 서버가 Gemini로 "브랜드 + 상품 종류"를 뽑음 (같은 제목은 서버·화면 둘 다 기억)
+// 기다리는 동안(최대 DEAL_WAIT_MS) 검색창은 비우고 "검색어 정리 중…" + 읽기 전용, 검색 버튼은 잠금.
+// 입력칸을 disabled로 하면 클릭·키 입력 이벤트가 안 와서 readOnly로 잠금 (클릭·입력하면 바로 풀림)
+const DEAL_WAIT_MS = 3000;
 const dealQueries = new Map();   // 제목 → 검색어
-async function fillDealQuery(a, fallback) {
-  try {
-    const d = await watchFetch(`/watch/my/alerts/${Number(a.id)}/query`, { method: "POST", body: "{}" });
-    if (!d.query) return;   // Gemini 실패: 앞 2단어 그대로
-    dealQueries.set(a.title, d.query);
-    if ($("q").value === fallback) $("q").value = d.query;   // 그 사이 직접 고쳤으면 건드리지 않음
-  } catch (_) { /* 앞 2단어 그대로 */ }
+let dealWait = null;             // 기다리는 중 {btnWas, placeholder}
+async function fetchDealQuery(a) {
+  const d = await watchFetch(`/watch/my/alerts/${Number(a.id)}/query`, { method: "POST", body: "{}" });
+  if (d.query) dealQueries.set(a.title, d.query);   // 3초가 지나 늦게 와도 다음 번을 위해 기억
+  return d.query;
 }
+function startDealWait() {
+  const q = $("q");
+  dealWait = { btnWas: $("btn").disabled, placeholder: q.placeholder };
+  q.value = "";
+  q.placeholder = "검색어 정리 중…";
+  q.readOnly = true;
+  q.setAttribute("aria-busy", "true");
+  $("btn").disabled = true;
+  return dealWait;
+}
+function endDealWait() {
+  if (!dealWait) return;
+  const q = $("q");
+  q.placeholder = dealWait.placeholder;
+  q.readOnly = false;
+  q.removeAttribute("aria-busy");
+  $("btn").disabled = dealWait.btnWas;   // 검색 중이던 잠금은 그대로
+  dealWait = null;
+}
+const cancelDealWait = () => endDealWait();   // 사용자가 직접 쓰겠다는 뜻: 잠금 풀고 결과로 덮어쓰지 않음
+$("q").addEventListener("pointerdown", cancelDealWait);
+$("q").addEventListener("keydown", cancelDealWait);
 $("q").addEventListener("input", () => { $("dealHint").hidden = true; });   // 검색어를 고치면 핫딜가 안내는 숨김
 $("watchKwForm").addEventListener("submit", async e => {
   e.preventDefault();

@@ -172,3 +172,38 @@ class DealShortTest(unittest.TestCase):
         out = subprocess.run([NODE, "-e", script, str(ROOT / "intent.js"), json.dumps([t for t, _ in SHORTS])],
                              capture_output=True, text=True, check=True)
         self.assertEqual(json.loads(out.stdout), [q for _, q in SHORTS])
+
+
+@unittest.skipUnless(NODE, "node가 없어요")
+class DealQueryWithinTest(unittest.TestCase):
+    """dealQueryWithin: 검색어를 최대 ms 기다리고, 늦거나 실패하면 대신 쓸 값 (결과는 한 번만)."""
+
+    def run_cases(self):
+        script = r"""
+const {dealQueryWithin} = require(process.argv[1]);
+const later = (ms, v, fail) => () => new Promise((ok, no) => setTimeout(() => fail ? no(new Error("x")) : ok(v), ms));
+const calls = [];
+const cases = {
+  fast: dealQueryWithin(later(10, "학가산 김치"), "학가산김치", 200),
+  timeout: dealQueryWithin(later(300, "늦은 답"), "밀레 남성", 50),
+  fail: dealQueryWithin(later(10, null, true), "그린비아 영양케어", 200),
+  empty: dealQueryWithin(later(10, "  "), "앞 두단어", 200),
+  nul: dealQueryWithin(later(10, null), "앞 두단어", 200),
+  sync_throw: dealQueryWithin(() => { throw new Error("x"); }, "대신", 200),
+  once: new Promise(r => { let n = 0; dealQueryWithin(later(100, "늦음"), "대신", 20).then(v => { n++; calls.push(v); });
+                           setTimeout(() => r({n, first: calls[0]}), 250); }),
+};
+Promise.all(Object.entries(cases).map(([k, p]) => p.then(v => [k, v]))).then(xs => console.log(JSON.stringify(Object.fromEntries(xs))));
+"""
+        out = subprocess.run([NODE, "-e", script, str(ROOT / "intent.js")], capture_output=True, text=True, check=True)
+        return json.loads(out.stdout)
+
+    def test_cases(self):
+        r = self.run_cases()
+        self.assertEqual(r["fast"], {"query": "학가산 김치", "source": "gemini"})
+        self.assertEqual(r["timeout"], {"query": "밀레 남성", "source": "fallback"})      # 시간 초과 → 앞 2단어
+        self.assertEqual(r["fail"], {"query": "그린비아 영양케어", "source": "fallback"})
+        self.assertEqual(r["empty"]["source"], "fallback")
+        self.assertEqual(r["nul"]["source"], "fallback")
+        self.assertEqual(r["sync_throw"], {"query": "대신", "source": "fallback"})
+        self.assertEqual(r["once"], {"n": 1, "first": {"query": "대신", "source": "fallback"}})   # 늦게 온 답으로 다시 안 바꿈
