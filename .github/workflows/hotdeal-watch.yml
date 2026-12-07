@@ -1,0 +1,35 @@
+name: hotdeal-watch
+# 15분마다 뽐뿌 RSS에서 관심 키워드가 들어간 글을 찾아 Pickit 서버(/watch/alerts)로 보낸다 (n8n 대신).
+# 이 저장소와 실행 로그는 공개라 건수만 남긴다 (토큰·제목·링크 출력 안 함).
+
+on:
+  schedule:
+    - cron: "7,22,37,52 * * * *"   # 15분마다, 정각·30분 혼잡 피함
+  workflow_dispatch:
+
+permissions:
+  contents: read   # 스크립트(tools/watch_hotdeal.py) 체크아웃만
+
+concurrency:
+  group: hotdeal-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/watch_hotdeal.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 핫딜 감시
+        env:
+          WATCH_CRON_TOKEN: ${{ secrets.WATCH_CRON_TOKEN }}
+          BASE_URL: https://pickit-31qt.onrender.com
+          LOOKBACK_MIN: "120"   # 최근 2시간 글만 (실행이 밀려도 놓치지 않게 넉넉히, 중복은 서버가 거름)
+        run: python tools/watch_hotdeal.py
