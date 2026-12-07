@@ -134,3 +134,24 @@ class IntentFileTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+DEALS = [   # 뽐뿌 핫딜 실제 제목 → (검색어, 조건, 핫딜가)
+    ("[롯데온] 그린비아 영양케어 구수한맛 200ml 24팩 (24,500원/무료)", "그린비아 영양케어 구수한맛", "200ml, 24팩", "24,500원"),
+    ("[롯데온] 밀레 남성 하펜 긴팔 집업 티셔츠 MUVFT421 (30,130원/무료)", "밀레 남성 하펜 긴팔 집업 티셔츠", "MUVFT421", "30,130원"),
+    ("[롯데온] 학가산김치 7kg (33,750원/무료)", "학가산김치", "7kg", "33,750원"),
+    ("[G마켓][스마일] 코카콜라 제로 355ml x 24 2+1 (15,900원/무료)", "코카콜라 제로", "355ml x 24, 2+1", "15,900원"),
+    ("[쿠팡] 2+1 1kg (9,900원)", "2+1 1kg (9,900원)", "", "9,900원"),          # 2글자 이하가 되면 쇼핑몰명만 뺀 제목
+    ("애플 맥북프로14 M6", "애플 맥북프로14 M6", "", ""),                      # 짧은 모델명(M6)은 남김
+]
+
+
+@unittest.skipUnless(NODE, "node가 없어요")
+class DealQueryTest(unittest.TestCase):
+    def test_deal_titles(self):
+        script = ("const {dealQuery} = require(process.argv[1]);"
+                  "console.log(JSON.stringify(JSON.parse(process.argv[2]).map(dealQuery)));")
+        out = subprocess.run([NODE, "-e", script, str(ROOT / "intent.js"), json.dumps([d[0] for d in DEALS])],
+                             capture_output=True, text=True, check=True)
+        for (title, q, c, price), got in zip(DEALS, json.loads(out.stdout)):
+            self.assertEqual(got, {"query": q, "condition": c, "price": price}, title)

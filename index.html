@@ -596,6 +596,8 @@
   .watch-kw .chips { margin-bottom: 4px; }
   .watch-kw { margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
   .wish-info b.watch-title { word-break: keep-all; overflow-wrap: anywhere; }
+  .deal-hint { margin: 8px 0 0; font-size: 13px; text-align: center; }
+  .deal-hint[hidden] { display: none; }
   .watch-btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
   .watch-btns .ghost { padding: 6px 12px; font-size: 13px; text-decoration: none; }
   #bellBtn .usage-badge { margin-left: 2px; padding: 1px 7px; }   /* 찜 목록 빈 상태 (빈 추천 카드 .pick.empty와 이름이 겹치지 않게) */
@@ -774,6 +776,7 @@
       <button type="button" class="cond-chip">화이트</button>
     </div>
   </div>
+  <p class="na deal-hint" id="dealHint" hidden></p>
   </section>
   <div id="status"></div>
   <div class="notice" id="notice" role="status"></div>
@@ -2977,12 +2980,17 @@ $("watchList").addEventListener("click", e => {
   if (!fill) return;
   const a = watchAlerts.find(x => x.id === Number(fill.dataset.fill));
   if (!a) return;
-  $("q").value = String(a.title).slice(0, 100);   // 검색창만 채움 (자동 검색 안 함: 하루 검색 횟수를 쓰니까)
+  const deal = dealQuery(a.title);   // intent.js: [쇼핑몰]·(가격/배송) 떼고, 용량·수량·모델 코드는 조건 칸으로
+  $("q").value = deal.query;        // 검색창·조건 칸만 채움 (자동 검색 안 함: 하루 검색 횟수를 쓰니까)
+  $("c").value = deal.condition;
+  $("dealHint").textContent = deal.price ? `뽐뿌 핫딜가 ${deal.price}` : "";
+  $("dealHint").hidden = !deal.price;
   closeSheets();
   window.scrollTo({ top: 0, behavior: "smooth" });
   $("q").focus();
   watchMarkRead([a.id]);
 });
+$("q").addEventListener("input", () => { $("dealHint").hidden = true; });   // 검색어를 고치면 핫딜가 안내는 숨김
 $("watchKwForm").addEventListener("submit", async e => {
   e.preventDefault();
   const keyword = $("watchKwInput").value.trim().split(/\s+/).join(" ");

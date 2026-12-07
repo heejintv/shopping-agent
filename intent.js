@@ -2,6 +2,7 @@
 // - isActionCommand: 입력이 "행동 명령"(⚡)인지 "상담 질문"(/chat)인지 키워드로만 판단 (Gemini 호출 없음)
 // - josa: 받침에 맞게 조사 붙이기 ("로지텍 K295" + 을/를 → "로지텍 K295를")
 // - matchOption: ⚡ ask_user 선택지 중 입력과 맞는 것 (없으면 null → 새 명령으로 처리)
+// - dealQuery: 핫딜 게시글 제목 → {query(검색어), condition(용량·수량·모델 코드), price(핫딜가)} (AI 없이 규칙으로)
 // - matchOptions: 여러 개 선택 입력 ("1, 3", "1번이랑 3번", "테팔이랑 리빙센스") → 맞는 선택지들
 (function (root) {
   // 질문이면 상담: 물음표 또는 '어때/할까/만해' 같은 의견을 묻는 말
@@ -96,9 +97,36 @@
     return found;
   }
 
+  // 핫딜 제목 정리: "[롯데온] 그린비아 … 200ml 24팩 (24,500원/무료)" → 검색어 "그린비아 …", 조건 "200ml, 24팩", 가격 "24,500원"
+  const SHOP = /^\s*(?:\[[^\]]*\]\s*)+/;                       // 맨 앞 [쇼핑몰명] (여러 개여도)
+  const TAIL = /\s*\(([^()]*)\)\s*$/;                             // 맨 뒤 (가격/배송)
+  const NOT_ALNUM = "(?![A-Za-z0-9])";
+  const AMOUNT = new RegExp(
+    "(?<![A-Za-z0-9.])(?:\\d+\\s*\\+\\s*\\d+" +             // 2+1
+    "|\\d+(?:[.,]\\d+)?\\s*(?:ml|mL|ML|l|L|kg|KG|Kg|g|G|mg|매|개입|개|팩|입|병|캔|봉|박스|포|롤|구|장|ea|EA|매입|족|켤레|리터|미리)" +
+    "(?:\\s*[xX×*]\\s*\\d+)?)" + NOT_ALNUM, "g");             // 500ml x 24
+  const MODEL = /(?<![A-Za-z0-9])(?=[A-Za-z0-9-]*[A-Za-z])(?=[A-Za-z0-9-]*\d)[A-Za-z0-9][A-Za-z0-9-]{3,}(?![A-Za-z0-9])/g;   // MUVFT421
+  const squeeze = s => String(s || "").replace(/\s+/g, " ").replace(/^[\s,/·-]+|[\s,/·-]+$/g, "");
+  function dealQuery(title) {
+    const noShop = squeeze(String(title || "").replace(SHOP, ""));
+    let rest = noShop, price = "";
+    const tail = rest.match(TAIL);
+    if (tail) {
+      price = (tail[1].match(/\d[\d,]*\s*원/) || [""])[0].replace(/\s+/g, "");
+      rest = rest.slice(0, tail.index);
+    }
+    const found = [];
+    rest = rest.replace(AMOUNT, m => { found.push(m.replace(/\s+/g, " ")); return " "; });
+    rest = rest.replace(MODEL, m => { found.push(m); return " "; });
+    const query = squeeze(rest);
+    if (query.replace(/\s/g, "").length <= 2) return { query: noShop.slice(0, 100), condition: "", price };   // 너무 짧으면 쇼핑몰명만 뺀 제목
+    return { query: query.slice(0, 100), condition: found.join(", ").slice(0, 100), price };
+  }
+
+  root.dealQuery = dealQuery;
   root.matchOptions = matchOptions;
   root.isActionCommand = isActionCommand;
   root.josa = josa;
   root.matchOption = matchOption;
-  if (typeof module !== "undefined" && module.exports) module.exports = { isActionCommand, josa, matchOption, matchOptions };
+  if (typeof module !== "undefined" && module.exports) module.exports = { isActionCommand, josa, matchOption, matchOptions, dealQuery };
 })(typeof window !== "undefined" ? window : globalThis);

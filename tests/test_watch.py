@@ -332,3 +332,6 @@ class ScreenTest(unittest.TestCase):
         self.assertNotIn("requestSubmit", block)
         self.assertNotIn("doSearch", block)
         self.assertNotIn('$("f").submit', block)
+        self.assertIn("dealQuery(a.title)", block)                     # 제목을 규칙으로 정리해서 채움
+        self.assertIn('$("c").value = deal.condition', block)
+        self.assertIn("뽐뿌 핫딜가", block)
