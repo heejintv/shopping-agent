@@ -55,3 +55,8 @@ node_modules/
 test-results/
 playwright-report/
 .playwright-mcp/
+
+# 편집기 스왑 파일 (.env 내용이 들어갈 수 있음)
+*.swp
+*.swo
+.*.swp
