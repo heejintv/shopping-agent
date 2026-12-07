@@ -1,0 +1,291 @@
+"""Pickit 개발용 MCP 서버 (내 PC 로컬, 읽기 전용, stdio).
+
+Claude Code가 프로젝트 .mcp.json으로 실행한다: .venv/bin/python mcp_server.py
+- Supabase 키는 이 서버가 .env에서 직접 읽고 요청 헤더에만 쓴다. 도구 결과·로그에 절대 넣지 않는다
+- Supabase는 조회(GET = select)만 한다. insert·update·delete 없음 (_select 하나로만 읽음)
+- 이메일은 읽지 않고, user_id는 짧은 가명(사용자#abc123)으로만 보여 준다. 검색어·명령은 개인정보를 가리고 앞 30자만
+- AI(Gemini·Claude) 호출 없음
+- stdio 방식이라 표준 출력(print)에는 아무것도 쓰지 않는다 (MCP 메시지가 깨짐)
+"""
+
+import hashlib
+import json
+import os
+import re
+import urllib.error
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
+from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
+
+BASE_DIR = Path(__file__).resolve().parent
+TEXT_MAX = 30
+LOG_MAX = 50
+RUN_MAX = 50
+FAV_MAX = 50
+HTTP_TIMEOUT = 40   # Render 무료 서버는 깨어나는 데 30초쯤 걸림
+ACTIONS = ("search", "chat", "compare")
+STATUSES = ("ok", "cached", "limited", "cancelled", "timeout", "error")
+
+
+def load_env(path: Path) -> None:
+    """.env의 KEY=VALUE를 환경변수로 (이미 있는 값은 그대로). app.load_env와 같은 규칙. 값은 어디에도 출력하지 않음."""
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip().strip("'\""))
+
+
+load_env(BASE_DIR / ".env")   # 아래 모듈이 불러올 때 DATA_DIR 등을 읽으므로 먼저
+
+import daily_report  # noqa: E402
+import members  # noqa: E402
+from admin_stats import KST  # noqa: E402
+
+mcp = FastMCP("pickit")
+READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
+WEB_READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True)
+FAIL_KIND_IDS = tuple(f"search.fail_{k}" for k in daily_report.FAIL_KINDS)
+
+
+# ---------- 공통 ----------
+
+def _select(table: str, params: dict) -> list[dict]:
+    """Supabase 조회(GET)만. 이 파일에서 Supabase를 부르는 곳은 여기(와 members.usage_between의 GET)뿐."""
+    _, raw = members._request("GET", table, params)
+    return members._rows(raw)
+
+
+def _select_first_ok(table: str, columns: list[str], params: dict) -> list[dict]:
+    """새 열이 아직 없는 DB에서도 동작하게, 열 목록을 차례로 시도 (members._first_ok와 같은 방식)."""
+    return members._first_ok(columns, lambda c: _select(table, {**params, "select": c}))
+
+
+def _fail(e: Exception) -> dict:
+    """오류 결과. MemberError 문구에는 키·응답 본문이 없음 (members._request가 만든 짧은 문구)."""
+    if isinstance(e, members.MemberError):
+        return {"ok": False, "error": str(e)}
+    if isinstance(e, ValueError):
+        return {"ok": False, "error": str(e)}
+    return {"ok": False, "error": f"처리하지 못했어요 ({type(e).__name__})"}
+
+
+def _clamp(n, low: int, high: int, default: int) -> int:
+    try:
+        return max(low, min(high, int(n)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _alias(user_id) -> str | None:
+    """user_id 대신 보여 줄 짧은 가명 (같은 사람인지만 구별)."""
+    if not user_id:
+        return None
+    return "사용자#" + hashlib.sha256(str(user_id).encode()).hexdigest()[:6]
+
+
+def _short(text) -> str:
+    """개인정보(이메일·전화·링크·키)를 가리고 앞 30자만."""
+    return daily_report.mask_text(text)[:TEXT_MAX]
+
+
+def _metric_map(agg: dict) -> dict:
+    return {m["id"]: m for m in agg.get("metrics") or [] if isinstance(m, dict) and "id" in m}
+
+
+def _value(metrics: dict, mid: str):
+    return (metrics.get(mid) or {}).get("value")
+
+
+# ---------- 도구 ----------
+
+@mcp.tool(annotations=READ_ONLY)
+def get_usage_stats(date: str = "") -> dict:
+    """그 날짜(KST, 2026-11-19 모양) 하루 사용 통계. 비우면 어제. 오늘이면 지금 시각까지.
+    검색 수·성공·실패·실패율·실패 종류별 수·⚡ 명령 수·새 검색 평균 시간. 일일 보고서 집계 함수를 그대로 씀 (AI 호출 없음).
+    실패 종류는 usage_logs error_kind, 없으면 이 PC의 logs/stats-*.json으로 보충."""
+    try:
+        day = daily_report.parse_day(date)
+        now = datetime.now(KST)
+        start, end = daily_report.period(now, day)
+        rows, truncated = members.usage_between(start, end)
+        limit = int(os.environ.get("GEMINI_DAILY_LIMIT") or "0")
+        agg = daily_report.build(rows, daily_report.load_events(start, end), now, truncated, limit, day)
+    except Exception as e:  # noqa: BLE001 — 도구는 항상 결과로 돌려줌
+        return _fail(e)
+    m = _metric_map(agg)
+    return {
+        "ok": True,
+        "date": agg["date"],
+        "label": agg.get("label"),
+        "searches": _value(m, "search.total"),
+        "search_ok": _value(m, "search.ok"),
+        "search_cached": _value(m, "search.cached"),
+        "search_failed": _value(m, "search.failed"),
+        "fail_rate_pct": _value(m, "search.fail_rate"),
+        "fail_kinds": {daily_report.FAIL_KINDS[mid.removeprefix("search.fail_")]: _value(m, mid) for mid in FAIL_KIND_IDS},
+        "commands": _value(m, "action.total"),
+        "commands_failed": _value(m, "action.failed"),
+        "avg_search_sec": _value(m, "search.avg_sec"),
+        "anomalies": [a["text"] for a in agg.get("anomalies") or [] if a.get("triggered")],
+        "notes": agg.get("notes") or [],
+    }
+
+
+@mcp.tool(annotations=READ_ONLY)
+def list_recent_logs(limit: int = 20, action: str | None = None, status: str | None = None) -> dict:
+    """최근 사용 기록(usage_logs) 최신순, 최대 50건.
+    action: search | chat | compare (⚡ 명령은 chat 중 kind="⚡"). status: ok | cached | limited | cancelled | timeout | error.
+    이메일은 읽지 않고 user_id는 가명, 검색어·명령은 개인정보를 가린 앞 30자만."""
+    if action and action not in ACTIONS:
+        return {"ok": False, "error": f"action은 {', '.join(ACTIONS)} 중 하나예요."}
+    if status and status not in STATUSES:
+        return {"ok": False, "error": f"status는 {', '.join(STATUSES)} 중 하나예요."}
+    n = _clamp(limit, 1, LOG_MAX, 20)
+    params = {"order": "created_at.desc", "limit": str(n)}
+    if action:
+        params["action"] = f"eq.{action}"
+    if status:
+        params["status"] = f"eq.{status}"
+    base = "id,created_at,user_id,action,status,query,engine,duration_ms"   # email은 읽지 않음
+    try:
+        rows = _select_first_ok("usage_logs", [base + ",outcome,error_kind", base], params)
+    except Exception as e:  # noqa: BLE001
+        return _fail(e)
+    out = []
+    for r in rows[:n]:
+        q = str(r.get("query") or "")
+        cmd = q.startswith(daily_report.ACTION_PREFIX)
+        out.append({
+            "id": r.get("id"), "at": r.get("created_at"), "user": _alias(r.get("user_id")),
+            "action": r.get("action"), "kind": "⚡" if cmd else r.get("action"), "status": r.get("status"),
+            "text": _short(q[len(daily_report.ACTION_PREFIX):] if cmd else q),
+            "engine": r.get("engine"), "duration_ms": r.get("duration_ms"),
+            "outcome": r.get("outcome"), "error_kind": r.get("error_kind"),
+        })
+    return {"ok": True, "count": len(out), "logs": out}
+
+
+@mcp.tool(annotations=READ_ONLY)
+def get_latest_report() -> dict:
+    """가장 최근 일일 보고서(reports) 1건 요약: 날짜·상태(draft/approved)·만든 방식·숫자 카드·이상 징후."""
+    try:
+        rows = _select("reports", {"select": "id,date,status,source,created_at,approved_at,report",
+                                   "order": "created_at.desc", "limit": "1"})
+    except Exception as e:  # noqa: BLE001
+        return _fail(e)
+    if not rows:
+        return {"ok": True, "report": None, "message": "저장된 보고서가 없어요."}
+    row = rows[0]
+    body = row.get("report") if isinstance(row.get("report"), dict) else {}
+    agg = body.get("aggregates") if isinstance(body.get("aggregates"), dict) else {}
+    m = _metric_map(agg)
+    cards = [{"label": m[c]["label"], "value": m[c]["value"], "unit": m[c]["unit"]}
+             for c in agg.get("cards") or daily_report.CARDS if c in m]
+    draft = body.get("draft") if isinstance(body.get("draft"), dict) else {}
+    return {
+        "ok": True,
+        "report": {
+            "date": row.get("date"), "status": row.get("status"), "source": row.get("source"),
+            "created_at": row.get("created_at"), "approved_at": row.get("approved_at"),
+            "label": agg.get("label"), "cards": cards,
+            "anomalies": [a["text"] for a in agg.get("anomalies") or [] if isinstance(a, dict) and a.get("triggered")],
+            "draft_anomalies": [daily_report.mask_text(x) for x in draft.get("anomalies") or [] if isinstance(x, str)],
+            "verdict": body.get("verdict"),
+        },
+    }
+
+
+@mcp.tool(annotations=READ_ONLY)
+def list_report_runs(limit: int = 10) -> dict:
+    """최근 보고서 실행 기록(report_runs) 최신순, 최대 50건: 시각·방식(auto/manual)·결과(성공/실패/건너뜀)·이유."""
+    n = _clamp(limit, 1, RUN_MAX, 10)
+    params = {"or": "(reason.is.null,reason.neq.practice)", "order": "id.desc", "limit": str(n)}
+    try:
+        rows = _select_first_ok("report_runs", ["id,at,source,status,reason,report_date,detail",
+                                                "id,at,source,status,reason,report_date"], params)
+    except Exception as e:  # noqa: BLE001
+        return _fail(e)
+    runs = [{
+        "at": r.get("at"), "source": r.get("source"), "report_date": r.get("report_date"),
+        "status": daily_report.RUN_STATUS.get(r.get("status"), r.get("status")),
+        "reason": daily_report.RUN_REASONS.get(r.get("reason"), r.get("reason")) if r.get("reason") else None,
+        "mismatches": len(r["detail"]) if isinstance(r.get("detail"), list) else None,
+    } for r in rows[:n]]
+    return {"ok": True, "count": len(runs), "runs": runs}
+
+
+def _my_user_id() -> str:
+    """내(관리자) 계정 id: PICKIT_MY_USER_ID 환경변수, 없으면 profiles에서 admin이 한 명일 때 그 계정."""
+    mine = (os.environ.get("PICKIT_MY_USER_ID") or "").strip()
+    if mine:
+        return mine
+    admins = _select("profiles", {"select": "id", "role": "eq.admin", "limit": "2"})
+    if len(admins) != 1:
+        raise ValueError("관리자 계정이 한 명이 아니에요. .env에 PICKIT_MY_USER_ID를 적어 주세요."
+                         if admins else "관리자 계정을 찾지 못했어요.")
+    return str(admins[0]["id"])
+
+
+@mcp.tool(annotations=READ_ONLY)
+def list_my_recent_favorites(limit: int = 10) -> dict:
+    """관리자(내) 계정의 최근 찜만 최신순, 최대 50건: 상품명·가격·찜한 시각. 다른 사람의 찜은 읽지 않음."""
+    n = _clamp(limit, 1, FAV_MAX, 10)
+    try:
+        uid = _my_user_id()
+        rows = _select("favorites", {"select": "item,created_at", "user_id": f"eq.{uid}",
+                                     "order": "created_at.desc", "limit": str(n)})
+    except Exception as e:  # noqa: BLE001
+        return _fail(e)
+    favs = []
+    for r in rows[:n]:
+        item = r.get("item") if isinstance(r.get("item"), dict) else {}
+        price = item.get("price")
+        favs.append({"name": f"{item.get('brand') or ''} {item.get('model') or ''}".strip() or None,
+                     "price": price if isinstance(price, (int, float)) else None,
+                     "currency": item.get("currency"), "saved_at": r.get("created_at")})
+    return {"ok": True, "count": len(favs), "favorites": favs}
+
+
+def _render_url() -> str:
+    """Render 주소: PICKIT_RENDER_URL 환경변수, 없으면 config.js의 RENDER_URL (공개 주소)."""
+    url = (os.environ.get("PICKIT_RENDER_URL") or "").strip()
+    if not url:
+        m = re.search(r'RENDER_URL:\s*"([^"]*)"', (BASE_DIR / "config.js").read_text(encoding="utf-8"))
+        url = m.group(1) if m else ""
+    if not url.startswith("https://"):
+        raise ValueError("Render 주소가 없어요 (config.js RENDER_URL).")
+    return url.rstrip("/")
+
+
+def _get_json(url: str):
+    req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "pickit-dev-mcp"})
+    try:
+        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
+            return {"ok": True, "status": resp.status, "data": json.loads(resp.read().decode("utf-8") or "null")}
+    except urllib.error.HTTPError as e:
+        return {"ok": False, "status": e.code, "error": f"HTTP {e.code}"}
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return {"ok": False, "status": None, "error": "연결하지 못했어요 (서버가 깨어나는 중이면 잠시 뒤 다시)"}
+    except ValueError:
+        return {"ok": False, "status": None, "error": "JSON이 아닌 응답이에요"}
+
+
+@mcp.tool(annotations=WEB_READ)
+def get_server_health() -> dict:
+    """배포 서버(Render)의 공개 정보: /health(한도 설정)와 /stats(모니터링 요약). 로그인 없이 누구나 보는 값만."""
+    try:
+        base = _render_url()
+    except Exception as e:  # noqa: BLE001
+        return _fail(e)
+    return {"ok": True, "url": base, "health": _get_json(base + "/health"), "stats": _get_json(base + "/stats")}
+
+
+if __name__ == "__main__":
+    mcp.run()   # stdio
