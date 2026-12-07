@@ -598,6 +598,10 @@
   .wish-info b.watch-title { word-break: keep-all; overflow-wrap: anywhere; }
   .deal-hint { margin: 8px 0 0; font-size: 13px; text-align: center; }
   .deal-hint[hidden] { display: none; }
+  .watch-confirm { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); }
+  .watch-confirm[hidden] { display: none; }
+  .watch-confirm p { margin: 0; font-size: 14px; word-break: keep-all; }
+  .watch-confirm .primary { padding: 6px 12px; font-size: 13px; }
   .watch-btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
   .watch-btns .ghost { padding: 6px 12px; font-size: 13px; text-decoration: none; }
   #bellBtn .usage-badge { margin-left: 2px; padding: 1px 7px; }   /* 찜 목록 빈 상태 (빈 추천 카드 .pick.empty와 이름이 겹치지 않게) */
@@ -888,6 +892,7 @@
 </section>
 <section class="sheet side" id="watchSheet" role="dialog" aria-label="핫딜 알림">
   <div class="sheet-head"><b>🔔 핫딜 알림</b>
+    <button type="button" class="link-btn danger" id="watchClearRead" disabled>읽은 알림 지우기</button>
     <button type="button" class="link-btn" id="watchReadAll" disabled>모두 읽음</button>
     <button type="button" class="sheet-x" data-close aria-label="닫기">×</button></div>
   <div class="sheet-body">
@@ -899,6 +904,9 @@
       </form>
       <div class="chips" id="watchKwChips"></div>
       <p class="auth-msg" id="watchMsg"></p>
+      <div class="watch-confirm" id="watchConfirm" hidden><p id="watchConfirmText"></p>
+        <div class="watch-btns"><button type="button" class="primary" data-ans="with">같이 지우기</button>
+          <button type="button" class="ghost" data-ans="keep">알림은 남기기</button></div></div>
     </div>
     <div id="watchList"></div>
   </div>
@@ -2951,13 +2959,15 @@ function renderWatch(msg = "", err = false) {
   $("watchMsg").textContent = msg;
   $("watchMsg").className = "auth-msg" + (msg ? (err ? " err" : " ok") : "");
   $("watchReadAll").disabled = !watchUnread;
+  $("watchClearRead").disabled = !watchAlerts.some(a => a.read_at);
   $("watchList").innerHTML = watchAlerts.length ? watchAlerts.map(a => {
     const url = safeUrl(a.link);
     return `<div class="wish-item${a.read_at ? "" : " on"}"><div class="wish-info">
       <span class="brand">${a.read_at ? "" : "새 알림 · "}${esc(a.keyword)} · ${esc(watchTime(a))}</span>
       <b class="watch-title">${esc(a.title)}</b>
       <div class="watch-btns">${url ? `<a class="ghost" href="${esc(url)}" target="_blank" rel="noopener noreferrer" data-read="${Number(a.id)}">글 보기</a>` : ""}
-        <button type="button" class="ghost" data-fill="${Number(a.id)}">Pickit으로 비교하기</button></div></div></div>`;
+        <button type="button" class="ghost" data-fill="${Number(a.id)}">Pickit으로 비교하기</button></div></div>
+      <button type="button" class="wish-del" data-del="${Number(a.id)}" aria-label="알림 삭제" title="삭제">✕</button></div>`;
   }).join("") : '<p class="na wish-empty">아직 알림이 없어요.<br>관심 키워드가 뽐뿌 핫딜 제목에 나오면 여기에 보여요.</p>';
 }
 
@@ -2974,6 +2984,8 @@ async function watchMarkRead(ids) {
 $("bellBtn").addEventListener("click", () => { renderWatch(); openSheet("watchSheet"); refreshWatch(); });
 $("watchReadAll").addEventListener("click", () => watchMarkRead(null));
 $("watchList").addEventListener("click", e => {
+  const del = e.target.closest("[data-del]");
+  if (del) return watchDelete(`/watch/my/alerts/${Number(del.dataset.del)}`, { method: "DELETE" }, [Number(del.dataset.del)]);
   const read = e.target.closest("[data-read]");
   if (read) return watchMarkRead([Number(read.dataset.read)]);   // 링크는 새 탭으로 그대로 열림
   const fill = e.target.closest("[data-fill]");
@@ -3005,18 +3017,56 @@ $("watchKwForm").addEventListener("submit", async e => {
     renderWatch(err.message, true);
   }
 });
+// 관심 키워드 삭제: 그 키워드 알림이 있으면 "이 키워드 알림 n개도 지울까요?" [같이 지우기] [알림은 남기기]
+let watchPendingKw = null;   // 확인을 기다리는 키워드 id
+async function watchRemoveKeyword(id, withAlerts) {
+  watchPendingKw = null;
+  $("watchConfirm").hidden = true;
+  try {
+    const d = await watchFetch(`/watch/my/keywords/${id}${withAlerts ? "?with_alerts=1" : ""}`, { method: "DELETE" });
+    await refreshWatch();
+    renderWatch(d.alerts_removed ? `키워드와 알림 ${d.alerts_removed}개를 지웠어요.` : "키워드를 지웠어요.");
+  } catch (err) {
+    renderWatch(err.message, true);
+  }
+}
 $("watchKwChips").addEventListener("click", async e => {
   const x = e.target.closest(".chip-x[data-id]");
   if (!x) return;
+  const id = Number(x.dataset.id);
   x.disabled = true;
   try {
-    await watchFetch(`/watch/my/keywords/${Number(x.dataset.id)}`, { method: "DELETE" });
-    await refreshWatch();
-    renderWatch();
+    const d = await watchFetch(`/watch/my/keywords/${id}/alerts`);
+    if (!d.count) return watchRemoveKeyword(id, false);   // 알림이 없으면 바로 지움
+    watchPendingKw = id;
+    $("watchConfirmText").textContent = `“${d.keyword}” 키워드를 지워요. 이 키워드 알림 ${d.count}개도 지울까요?`;
+    $("watchConfirm").hidden = false;
+    x.disabled = false;
   } catch (err) {
     renderWatch(err.message, true);
   }
 });
+$("watchConfirm").addEventListener("click", e => {
+  const b = e.target.closest("[data-ans]");
+  if (b && watchPendingKw != null) watchRemoveKeyword(watchPendingKw, b.dataset.ans === "with");
+});
+
+// 알림 하나 지우기 (✕) / 읽은 알림 지우기
+async function watchDelete(path, opts, ids) {
+  const before = watchAlerts;
+  watchAlerts = watchAlerts.filter(a => !ids.includes(a.id));   // 화면에서 먼저 빼고, 실패하면 서버 값으로
+  watchUnread = Math.max(0, watchUnread - before.filter(a => ids.includes(a.id) && !a.read_at).length);   // 지운 안 읽은 알림만큼
+  renderBell(); renderWatch();
+  try {
+    const d = await watchFetch(path, opts);
+    renderWatch(ids.length > 1 ? `읽은 알림 ${d.removed}개를 지웠어요.` : "");
+  } catch (err) {
+    await refreshWatch();
+    renderWatch(err.message, true);
+  }
+}
+$("watchClearRead").addEventListener("click", () =>
+  watchDelete("/watch/my/alerts/delete-read", { method: "POST", body: "{}" }, watchAlerts.filter(a => a.read_at).map(a => a.id)));
 
 // ---------- 찜 목록 ----------
 

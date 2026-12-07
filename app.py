@@ -1211,7 +1211,8 @@ def me():
 
 # ---------- 관심 상품 핫딜 알림 (watch.py) ----------
 # n8n용: GET /watch/keywords, POST /watch/alerts — 헤더 X-Watch-Token = 환경변수 WATCH_CRON_TOKEN
-# 로그인 사용자용: /watch/my/keywords (목록·추가·삭제), /watch/my/alerts (목록·읽음)
+# 로그인 사용자용: /watch/my/keywords (목록·추가·삭제), /watch/my/alerts (목록·읽음·삭제)
+# 삭제는 본인 것만 (모든 조회·수정에 user_id=eq.<로그인한 사람>), 알림은 deleted_at만 채움 (같은 글로 다시 안 생김)
 
 WATCH_TOKEN_MIN = 32
 
@@ -1263,7 +1264,13 @@ def watch_post_alert():
     if denied:
         return denied
     out, err = _watch_call(lambda: watch.save_alert(watch.clean_alert(request.get_json(silent=True))))
-    return err or jsonify(ok=True, **out)
+    if err:
+        return err
+    try:   # 읽은 지·지운 지 30일 지난 알림 정리 (실패해도 알림 저장 결과는 그대로)
+        out["purged"] = watch.purge_old()
+    except members.MemberError as e:
+        app.logger.warning("watch purge failed: %s", e)
+    return jsonify(ok=True, **out)
 
 
 @app.get("/watch/my/keywords")
@@ -1288,15 +1295,54 @@ def watch_add_keyword():
     return jsonify(ok=True, keyword=row, added=added), (201 if added else 200)
 
 
-@app.delete("/watch/my/keywords/<int:keyword_id>")
-def watch_remove_keyword(keyword_id):
+@app.get("/watch/my/keywords/<int:keyword_id>/alerts")
+def watch_keyword_alert_count(keyword_id):
+    """키워드 삭제 확인용: 그 키워드의 (지우지 않은) 내 알림 수."""
     user, err = _watch_user()
     if err:
         return err
-    n, err = _watch_call(lambda: watch.remove_keyword(user["id"], keyword_id=keyword_id))
+    kw, err = _watch_call(lambda: watch.get_keyword(user["id"], keyword_id))
     if err:
         return err
-    return (jsonify(ok=True, removed=n), 200) if n else (jsonify(error="키워드를 찾지 못했어요."), 404)
+    if not kw:
+        return jsonify(error="키워드를 찾지 못했어요."), 404
+    n, err = _watch_call(lambda: watch.count_alerts(user["id"], keyword=kw["keyword"]))
+    return err or jsonify(keyword=kw["keyword"], count=n)
+
+
+@app.delete("/watch/my/keywords/<int:keyword_id>")
+def watch_remove_keyword(keyword_id):
+    """?with_alerts=1이면 그 키워드의 내 알림도 같이 지움 ([같이 지우기]), 없으면 알림은 남김."""
+    user, err = _watch_user()
+    if err:
+        return err
+    with_alerts = request.args.get("with_alerts") == "1"
+    out, err = _watch_call(lambda: watch.remove_keyword(user["id"], keyword_id=keyword_id, with_alerts=with_alerts))
+    if err:
+        return err
+    n, alerts = out
+    return (jsonify(ok=True, removed=n, alerts_removed=alerts), 200) if n else (jsonify(error="키워드를 찾지 못했어요."), 404)
+
+
+@app.delete("/watch/my/alerts/<int:alert_id>")
+def watch_delete_alert(alert_id):
+    user, err = _watch_user()
+    if err:
+        return err
+    n, err = _watch_call(lambda: watch.delete_alerts(user["id"], ids=[alert_id]))
+    if err:
+        return err
+    return (jsonify(ok=True, removed=n), 200) if n else (jsonify(error="알림을 찾지 못했어요."), 404)
+
+
+@app.post("/watch/my/alerts/delete-read")
+def watch_delete_read():
+    """[읽은 알림 지우기]: 내 알림 중 읽은 것 전부."""
+    user, err = _watch_user()
+    if err:
+        return err
+    n, err = _watch_call(lambda: watch.delete_alerts(user["id"], read_only=True))
+    return err or jsonify(ok=True, removed=n)
 
 
 @app.get("/watch/my/alerts")

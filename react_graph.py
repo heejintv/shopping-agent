@@ -575,7 +575,7 @@ def watch_tool(state, name: str, args: dict) -> tuple[dict, list]:
                         "message": "이미 알림을 건 키워드예요"}, []
             return {"ok": True, "keyword": row.get("keyword"), "keywords": kws, "max": watch.MAX_KEYWORDS}, ["watch_changed"]
         if name == "remove_watch_keyword":
-            n = watch.remove_keyword(uid, keyword=args["keyword"])
+            n, _ = watch.remove_keyword(uid, keyword=args["keyword"])   # 알림은 남김 (화면의 [같이 지우기]에서만 지움)
             kws = [r["keyword"] for r in watch.list_keywords(uid)]
             if not n:
                 return {"error": f"'{args['keyword']}' 알림 키워드가 없어요.", "keywords": kws}, []

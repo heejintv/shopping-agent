@@ -12,6 +12,8 @@ import sys
 import tempfile
 import unittest
 import urllib.parse
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 from pathlib import Path
 from unittest import mock
 
@@ -27,6 +29,7 @@ import react_graph  # noqa: E402
 import watch  # noqa: E402
 
 server.ASYNC_LOG = False
+watch_too_old = watch.too_old   # 진짜 함수 (시계 고정 테스트용)
 TOKEN = "w" * 40
 N8N = {"X-Watch-Token": TOKEN}
 GOOD = {"Authorization": "Bearer good-token"}
@@ -62,6 +65,10 @@ class FakeDB:
                 return False
             if op == "in" and str(cell) not in val.strip("()").split(","):
                 return False
+            if op == "not" and val == "is.null" and cell is None:
+                return False
+            if op == "lt" and (cell is None or not datetime.fromisoformat(cell) < datetime.fromisoformat(val)):
+                return False
         return True
 
     def request(self, method, path, params=None, body=None, extra=None):
@@ -85,7 +92,7 @@ class FakeDB:
             for it in items:
                 if path == "watch_alerts" and any(r["user_id"] == it["user_id"] and r["link"] == it["link"] for r in rows):
                     continue   # unique (user_id, link) + ignore-duplicates
-                row = {"id": self.next_id, "created_at": f"2026-12-07T00:00:{self.next_id:02d}+00:00", "read_at": None, **it}
+                row = {"id": self.next_id, "created_at": f"2026-12-07T00:00:{self.next_id:02d}+00:00", "read_at": None, "deleted_at": None, **it}
                 self.next_id += 1
                 rows.append(row)
                 added.append(row)
@@ -162,7 +169,14 @@ class KeywordTest(WatchBase):
 
 class N8nTest(WatchBase):
     ALERT = {"keyword": "핑크 필통", "title": "[쿠팡] 핑크 필통 3,900원 (무료)", "link": "https://www.ppomppu.co.kr/zboard/view.php?id=ppomppu&no=1",
-             "posted_at": "Mon, 07 Dec 2026 09:30:00 +0900"}
+             "posted_at": format_datetime(datetime(2026, 12, 7, 9, 30, tzinfo=timezone(timedelta(hours=9))))}
+
+    def setUp(self):
+        super().setUp()
+        # 7일보다 오래된 글은 안 받으니, 시험용 글이 "오늘" 올라온 것으로 보이게 시계를 고정
+        p = mock.patch.object(watch, "too_old", side_effect=lambda posted, now=None: watch_too_old(
+            posted, datetime(2026, 12, 8, tzinfo=timezone.utc)))
+        p.start()
 
     def test_token_required(self):
         self.assertEqual(self.client.get("/watch/keywords").status_code, 401)
@@ -190,7 +204,7 @@ class N8nTest(WatchBase):
         self.add("에어팟", headers=OTHER)
         res = self.client.post("/watch/alerts", json={**self.ALERT, "keyword": " 핑크  필통 "}, headers=N8N)
         self.assertEqual(res.status_code, 200)
-        self.assertEqual(res.get_json(), {"ok": True, "users": 2, "saved": 2})
+        self.assertEqual(res.get_json(), {"ok": True, "users": 2, "saved": 2, "purged": 0})
         again = self.client.post("/watch/alerts", json=self.ALERT, headers=N8N).get_json()
         self.assertEqual(again["saved"], 0)                                     # 같은 글은 한 번만
         rows = self.db.tables["watch_alerts"]
@@ -200,7 +214,7 @@ class N8nTest(WatchBase):
         self.assertEqual(post[2]["on_conflict"], "user_id,link")
         self.assertIn("ignore-duplicates", post[4]["Prefer"])
         none = self.client.post("/watch/alerts", json={**self.ALERT, "keyword": "아무도없음"}, headers=N8N).get_json()
-        self.assertEqual(none, {"ok": True, "users": 0, "saved": 0})
+        self.assertEqual(none, {"ok": True, "users": 0, "saved": 0, "purged": 0})
 
     def test_alert_validation(self):
         for bad in ({**self.ALERT, "link": "javascript:alert(1)"}, {**self.ALERT, "title": " "},
@@ -335,3 +349,106 @@ class ScreenTest(unittest.TestCase):
         self.assertIn("dealQuery(a.title)", block)                     # 제목을 규칙으로 정리해서 채움
         self.assertIn('$("c").value = deal.condition', block)
         self.assertIn("뽐뿌 핫딜가", block)
+
+
+# ---------- 알림 정리 (삭제·30일 자동 정리·다시 안 생김) ----------
+
+class DeleteTest(WatchBase):
+    def setUp(self):
+        super().setUp()
+        self.add("필통")
+        self.add("필통", headers=OTHER)
+        self.add("에어팟")
+        for i, kw in enumerate(["필통", "필통", "에어팟"]):
+            self.post(kw, i)
+
+    def post(self, kw, i):
+        return self.client.post("/watch/alerts", headers=N8N, json={
+            "keyword": kw, "title": f"{kw} 핫딜 {i}", "link": f"https://ppomppu.co.kr/{i}", "posted_at": ""}).get_json()
+
+    def mine(self, headers=GOOD):
+        return self.client.get("/watch/my/alerts", headers=headers).get_json()
+
+    def test_delete_one_own_only(self):
+        d = self.mine()
+        target = d["alerts"][0]["id"]
+        theirs = [r["id"] for r in self.db.tables["watch_alerts"] if r["user_id"] == "u-other"][0]
+        self.assertEqual(self.client.delete(f"/watch/my/alerts/{theirs}", headers=GOOD).status_code, 404)   # 남의 알림
+        self.assertEqual(self.client.delete(f"/watch/my/alerts/{target}", headers=GOOD).status_code, 200)
+        after = self.mine()
+        self.assertNotIn(target, [a["id"] for a in after["alerts"]])
+        self.assertEqual(after["unread"], d["unread"] - 1)
+        self.assertEqual(self.client.delete(f"/watch/my/alerts/{target}", headers=GOOD).status_code, 404)   # 이미 지움
+        self.assertEqual(len(self.mine(OTHER)["alerts"]), 2)
+        self.assertEqual(self.client.delete(f"/watch/my/alerts/{target}").status_code, 401)
+
+    def test_deleted_alert_not_recreated(self):
+        target = [a for a in self.mine()["alerts"] if a["link"].endswith("/0")][0]["id"]
+        self.client.delete(f"/watch/my/alerts/{target}", headers=GOOD)
+        again = self.post("필통", 0)                                       # 같은 글이 RSS에 다시 나옴
+        self.assertEqual(again["saved"], 0)
+        self.assertNotIn("/0", " ".join(a["link"] for a in self.mine()["alerts"]))
+        self.assertEqual(len(self.db.tables["watch_alerts"]), 5)            # 지운 기록(행)은 남아 있음
+
+    def test_delete_read(self):
+        ids = [a["id"] for a in self.mine()["alerts"]]
+        self.client.post("/watch/my/alerts/read", json={"ids": ids[:2]}, headers=GOOD)
+        self.client.post("/watch/my/alerts/read", json={}, headers=OTHER)
+        r = self.client.post("/watch/my/alerts/delete-read", json={}, headers=GOOD).get_json()
+        self.assertEqual(r["removed"], 2)
+        d = self.mine()
+        self.assertEqual([a["id"] for a in d["alerts"]], ids[2:])            # 안 읽은 것만 남음
+        self.assertEqual(d["unread"], 1)
+        self.assertEqual(len(self.mine(OTHER)["alerts"]), 2)                # 다른 사람 읽은 알림은 그대로
+
+    def test_keyword_delete_with_or_without_alerts(self):
+        kws = {k["keyword"]: k["id"] for k in self.client.get("/watch/my/keywords", headers=GOOD).get_json()["keywords"]}
+        c = self.client.get(f"/watch/my/keywords/{kws['필통']}/alerts", headers=GOOD).get_json()
+        self.assertEqual(c, {"keyword": "필통", "count": 2})
+        other_kw = [r["id"] for r in self.db.tables["watch_keywords"] if r["user_id"] == "u-other"][0]
+        self.assertEqual(self.client.get(f"/watch/my/keywords/{other_kw}/alerts", headers=GOOD).status_code, 404)
+        r = self.client.delete(f"/watch/my/keywords/{kws['필통']}?with_alerts=1", headers=GOOD).get_json()
+        self.assertEqual((r["removed"], r["alerts_removed"]), (1, 2))
+        self.assertEqual([a["keyword"] for a in self.mine()["alerts"]], ["에어팟"])
+        self.assertEqual(len(self.mine(OTHER)["alerts"]), 2)                # 같은 키워드라도 남의 알림은 그대로
+        r = self.client.delete(f"/watch/my/keywords/{kws['에어팟']}", headers=GOOD).get_json()   # [알림은 남기기]
+        self.assertEqual(r["alerts_removed"], 0)
+        self.assertEqual(len(self.mine()["alerts"]), 1)
+
+    def test_purge_after_30_days(self):
+        now = datetime.now(timezone.utc)
+        rows = self.db.tables["watch_alerts"]
+        rows[0]["read_at"] = (now - timedelta(days=31)).isoformat()         # 읽은 지 31일 → 삭제
+        rows[1]["read_at"] = (now - timedelta(days=29)).isoformat()         # 29일 → 남김
+        rows[2]["deleted_at"] = (now - timedelta(days=31)).isoformat()      # 지운 지 31일 → 삭제
+        r = self.client.post("/watch/alerts", headers=N8N, json={
+            "keyword": "필통", "title": "새 글", "link": "https://ppomppu.co.kr/new", "posted_at": ""}).get_json()
+        self.assertEqual(r["purged"], 2)
+        left = sorted((x["user_id"], x["link"].rsplit("/", 1)[1]) for x in self.db.tables["watch_alerts"])
+        self.assertEqual(left, [("u-good", "2"), ("u-good", "new"), ("u-other", "0"), ("u-other", "1"), ("u-other", "new")])
+
+    def test_old_post_rejected(self):
+        old = format_datetime(datetime.now(timezone.utc) - timedelta(days=watch.MAX_POST_AGE_DAYS + 1))
+        r = self.client.post("/watch/alerts", headers=N8N, json={
+            "keyword": "필통", "title": "옛날 글", "link": "https://ppomppu.co.kr/old", "posted_at": old}).get_json()
+        self.assertEqual((r["saved"], r["old"]), (0, True))
+        self.assertLess(watch.MAX_POST_AGE_DAYS, watch.PURGE_DAYS)         # 실제로 지운 뒤에도 다시 안 생기게
+
+    def test_read_ignores_deleted(self):
+        target = self.mine()["alerts"][0]["id"]
+        self.client.delete(f"/watch/my/alerts/{target}", headers=GOOD)
+        r = self.client.post("/watch/my/alerts/read", json={}, headers=GOOD).get_json()
+        self.assertEqual(r["updated"], 2)
+
+    def test_tool_remove_keeps_alerts(self):
+        llm = FakeLLM(call("remove_watch_keyword", {"keyword": "필통"}), text("지웠어요."))
+        with mock.patch.object(react_graph, "llm", llm):
+            react_graph.run(react_graph.initial_state("필통 알림 꺼줘", "u-good", [], [], "", [], [], 5), "t-del")
+        react_graph.forget("t-del")
+        self.assertEqual(len(self.mine()["alerts"]), 3)
+
+    def test_screen(self):
+        html = (ROOT / "index.html").read_text(encoding="utf-8")
+        for s in ("이 키워드 알림 ${d.count}개도 지울까요?", "같이 지우기", "알림은 남기기", "읽은 알림 지우기",
+                  "/watch/my/alerts/delete-read", "data-del=", "?with_alerts=1"):
+            self.assertIn(s, html)
