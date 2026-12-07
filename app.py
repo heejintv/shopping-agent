@@ -1347,9 +1347,13 @@ def watch_alert_query(alert_id):
         return err
     if not alert:
         return jsonify(error="알림을 찾지 못했어요."), 404
+    if alert.get("search_query"):   # 알림을 저장할 때 미리 만들어 둔 검색어
+        return jsonify(query=alert["search_query"], cached=True)
     query, cached = watch.short_query(alert["title"])
     if query is None:
         app.logger.info("watch query fallback (alert %s)", alert_id)
+    else:
+        watch.save_query(user["id"], alert_id, query)
     return jsonify(query=query, cached=cached)
 
 

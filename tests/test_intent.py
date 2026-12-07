@@ -157,16 +157,19 @@ class DealQueryTest(unittest.TestCase):
             self.assertEqual(got, {"query": q, "condition": c, "price": price}, title)
 
 
-SHORTS = [   # Gemini가 실패했을 때: 규칙으로 정리한 검색어의 앞 2단어
-    ("[롯데온] 그린비아 영양케어 구수한맛 200ml 24팩 (24,500원/무료)", "그린비아 영양케어"),
-    ("[롯데온] 밀레 남성 하펜 긴팔 집업 티셔츠 MUVFT421 (30,130원/무료)", "밀레 남성"),
+SHORTS = [   # Gemini가 실패했을 때: 수식어·맛·색을 빼고 뒤쪽 2단어, 첫 단어가 브랜드면 브랜드 + 마지막 단어
+    ("[네이버] 국내산 전라도식 총각김치 2kg (9,400원/무료)", "전라도식 총각김치"),        # 원산지 빼고 상품 종류 포함
+    ("[롯데온] 그린비아 영양케어 구수한맛 200ml 24팩 (24,500원/무료)", "그린비아 영양케어"),   # ○○맛 빼기
+    ("[롯데온] 밀레 남성 하펜 긴팔 집업 티셔츠 MUVFT421 (30,130원/무료)", "밀레 티셔츠"),     # 알려진 브랜드 + 마지막 단어
     ("[롯데온] 학가산김치 7kg (33,750원/무료)", "학가산김치"),
+    ("[쿠팡] Apple 에어팟 프로 2 (299,000원)", "Apple 프로"),                               # 영문 브랜드, 숫자만인 단어는 건너뜀
+    ("[11번가] 정품 무료배송 (1,000원)", "정품 무료배송"),                                   # 다 빠지면 원래 앞 2단어
 ]
 
 
 @unittest.skipUnless(NODE, "node가 없어요")
 class DealShortTest(unittest.TestCase):
-    def test_first_two_words(self):
+    def test_rule_fallback(self):
         script = ("const {dealShort} = require(process.argv[1]);"
                   "console.log(JSON.stringify(JSON.parse(process.argv[2]).map(dealShort)));")
         out = subprocess.run([NODE, "-e", script, str(ROOT / "intent.js"), json.dumps([t for t, _ in SHORTS])],

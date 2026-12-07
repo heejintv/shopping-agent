@@ -3,7 +3,7 @@
 // - josa: 받침에 맞게 조사 붙이기 ("로지텍 K295" + 을/를 → "로지텍 K295를")
 // - matchOption: ⚡ ask_user 선택지 중 입력과 맞는 것 (없으면 null → 새 명령으로 처리)
 // - dealQueryWithin: 검색어를 최대 ms 기다리고, 늦거나 실패하면 대신 쓸 값 (한 번만 결과)
-// - dealShort: Gemini 검색어가 없을 때 쓰는 짧은 검색어 (dealQuery 검색어의 앞 2단어)
+// - dealShort: Gemini 검색어가 없을 때 쓰는 짧은 검색어 (수식어·맛·색을 빼고 뒤쪽 2단어, 브랜드면 브랜드 + 마지막 단어)
 // - dealQuery: 핫딜 게시글 제목 → {query(검색어), condition(용량·수량·모델 코드), price(핫딜가)} (AI 없이 규칙으로)
 // - matchOptions: 여러 개 선택 입력 ("1, 3", "1번이랑 3번", "테팔이랑 리빙센스") → 맞는 선택지들
 (function (root) {
@@ -125,9 +125,26 @@
     return { query: query.slice(0, 100), condition: found.join(", ").slice(0, 100), price };
   }
 
-  // Gemini 검색어를 못 받았을 때: 규칙으로 정리한 검색어의 앞 2단어 ("밀레 남성 하펜 …" → "밀레 남성")
+  // Gemini 검색어를 못 받았을 때: 규칙으로 정리한 검색어(dealQuery)에서 원산지·수식어와 ○○맛·○○색을 빼고
+  //   - 첫 단어가 브랜드처럼 보이면(영문 또는 알려진 브랜드) → 브랜드 + 마지막 단어 ("밀레 … 티셔츠" → "밀레 티셔츠")
+  //   - 아니면 뒤쪽 2단어 ("국내산 전라도식 총각김치" → "전라도식 총각김치")
+  const DEAL_MODIFIERS = new Set(("국내산 국산 수입 수입산 외국산 정품 정식 정식수입 병행수입 무료 무료배송 남성 여성 남녀공용 공용 " +
+    "남자 여자 아동 유아 키즈 신상 신상품 신제품 특가 초특가 핫딜 최저가 역대급 한정 한정판 단독 당일 당일발송 인기 " +
+    "대용량 소용량 새상품 리퍼 리퍼비시 공식 무료반품 신선 국내 해외 해외직구 직구 1+1 2+1").split(" "));
+  const DEAL_BRANDS = new Set(("삼성 엘지 애플 로지텍 샤오미 다이슨 필립스 브라운 밀레 노스페이스 나이키 아디다스 뉴발란스 " +
+    "휠라 컬럼비아 블랙야크 아이더 코오롱 네파 디스커버리 빈폴 유니클로 무인양품 오뚜기 농심 비비고 풀무원 동원 해태 롯데 " +
+    "오리온 빙그레 매일 남양 서울우유 정관장 종근당 쿠쿠 쿠첸 테팔 락앤락 한샘 이케아 앱코 레노버 질레트 도루코 " +
+    "유한킴벌리 깨끗한나라 크리넥스 하기스 피죤 다우니 퍼실 아모레 설화수 이니스프리 그린비아 비타민하우스 일동 " +
+    "광동 동서 맥심 스타벅스 하림 사조 청정원 백설 종가집 비락 코카콜라 펩시 칠성").split(" "));
+  const FLAVOR_COLOR = /.(맛|색)$/;   // 구수한맛·딸기맛·블랙색
+  const looksBrand = w => /^[A-Za-z][A-Za-z0-9&.'-]*$/.test(w) || DEAL_BRANDS.has(w);
   function dealShort(title) {
-    return dealQuery(title).query.split(" ").slice(0, 2).join(" ");
+    const words = dealQuery(title).query.split(" ").filter(Boolean);
+    const kept = words.filter(w => !DEAL_MODIFIERS.has(w) && !FLAVOR_COLOR.test(w));
+    if (!kept.length) return words.slice(0, 2).join(" ");   // 다 빠지면 원래 정리 결과 앞 2단어
+    const last = [...kept].reverse().find(w => !/^\d+$/.test(w)) || kept[kept.length - 1];   // "프로 2"의 "2"처럼 숫자만은 건너뜀
+    if (kept.length > 2 && looksBrand(kept[0]) && last !== kept[0]) return `${kept[0]} ${last}`;
+    return kept.slice(-2).join(" ");
   }
 
   // 검색어를 최대 ms만큼 기다림: fetchQuery()가 검색어를 주면 {query, source: "gemini"},

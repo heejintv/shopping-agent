@@ -71,9 +71,14 @@ class FakeDB:
                 return False
         return True
 
+    no_query_col = False   # True면 search_query 칸이 없는 DB (SQL 실행 전)
+
     def request(self, method, path, params=None, body=None, extra=None):
         params = dict(params or {})
         self.calls.append((method, path, params, body, extra))
+        rows_in = body if isinstance(body, list) else [body] if isinstance(body, dict) else []
+        if self.no_query_col and ("search_query" in params.get("select", "") or any("search_query" in r for r in rows_in)):
+            raise members.MemberError(f"Supabase {path} 400", 400)
         rows = self.tables[path]
         if method == "GET":
             hit = [r for r in rows if self._match(r, params)]
@@ -115,8 +120,10 @@ class WatchBase(unittest.TestCase):
         self.client = server.app.test_client()
         for p in (mock.patch.object(members, "_request", side_effect=self.db.request),
                   mock.patch.object(auth, "fetch_user", side_effect=fake_fetch_user),
-                  mock.patch.dict(os.environ, {"WATCH_CRON_TOKEN": TOKEN})):
+                  mock.patch.dict(os.environ, {"WATCH_CRON_TOKEN": TOKEN}),
+                  mock.patch.object(watch, "gemini_text", side_effect=watch.gemini.EngineError("가짜: Gemini 꺼짐", 503))):
             p.start()
+        watch._query_cache.clear()
         self.addCleanup(mock.patch.stopall)
 
     def add(self, kw, headers=GOOD):
@@ -204,7 +211,7 @@ class N8nTest(WatchBase):
         self.add("에어팟", headers=OTHER)
         res = self.client.post("/watch/alerts", json={**self.ALERT, "keyword": " 핑크  필통 "}, headers=N8N)
         self.assertEqual(res.status_code, 200)
-        self.assertEqual(res.get_json(), {"ok": True, "users": 2, "saved": 2, "purged": 0})
+        self.assertEqual(res.get_json(), {"ok": True, "users": 2, "saved": 2, "purged": 0, "query": False})
         again = self.client.post("/watch/alerts", json=self.ALERT, headers=N8N).get_json()
         self.assertEqual(again["saved"], 0)                                     # 같은 글은 한 번만
         rows = self.db.tables["watch_alerts"]
@@ -464,7 +471,7 @@ EXAMPLES = {   # 실제 뽐뿌 제목 → 가짜 Gemini 답
 }
 
 
-class QueryTest(WatchBase):
+class QueryBase(WatchBase):
     def setUp(self):
         super().setUp()
         watch._query_cache.clear()
@@ -472,24 +479,32 @@ class QueryTest(WatchBase):
 
         def fake_gemini(system, prompt, timeout, usage=None, json_mode=False):
             self.calls.append(prompt)
-            if self.fail:
+            if self.broken:
                 raise watch.gemini.EngineError("Gemini 위치 차단", 400)
             title = prompt.removeprefix("제목: ")
             return json.dumps({"query": self.answer or EXAMPLES[title]}, ensure_ascii=False)
 
-        self.fail, self.answer = False, None
+        self.broken, self.answer = self.BROKEN_AT_SAVE, None
         mock.patch.object(watch, "gemini_text", side_effect=fake_gemini).start()
         self.add("김치")
         self.add("김치", headers=OTHER)
         for i, title in enumerate(EXAMPLES):
             self.client.post("/watch/alerts", headers=N8N, json={"keyword": "김치", "title": title,
                                                                  "link": f"https://ppomppu.co.kr/{i}", "posted_at": ""})
+        self.broken = False
+        self.calls.clear()
+
+    BROKEN_AT_SAVE = True   # 저장할 때 Gemini 실패 → 버튼을 누를 때 불러오는 경로
 
     def ids(self, headers=GOOD):
         return {a["title"]: a["id"] for a in self.client.get("/watch/my/alerts", headers=headers).get_json()["alerts"]}
 
     def ask(self, alert_id, headers=GOOD):
         return self.client.post(f"/watch/my/alerts/{alert_id}/query", json={}, headers=headers)
+
+
+class QueryTest(QueryBase):
+    """저장할 때 Gemini가 실패한 알림: 버튼을 누를 때 불러옴 (뽑은 검색어는 그 알림에 저장)."""
 
     def test_three_examples(self):
         ids = self.ids()
@@ -507,11 +522,18 @@ class QueryTest(WatchBase):
 
     def test_failure_returns_null_and_not_cached(self):
         title = next(iter(EXAMPLES))
-        self.fail = True
+        self.broken = True
         self.assertEqual(self.ask(self.ids()[title]).get_json(), {"query": None, "cached": False})
-        self.fail = False
+        self.broken = False
         self.assertEqual(self.ask(self.ids()[title]).get_json()["query"], "그린비아 영양케어")   # 실패는 기억 안 함
         self.assertEqual(len(self.calls), 2)
+
+    def test_ask_saves_to_alert(self):
+        title = list(EXAMPLES)[2]
+        alert_id = self.ids()[title]
+        self.ask(alert_id)
+        row = [r for r in self.db.tables["watch_alerts"] if r["id"] == alert_id][0]
+        self.assertEqual(row["search_query"], "학가산 김치")                 # 다음부터는 목록에 같이 옴
 
     def test_bad_answers_rejected(self):
         ids = list(self.ids().values())
@@ -545,7 +567,7 @@ class DealFillScreenTest(unittest.TestCase):
         self.assertNotIn("|| fallback", self.block)                        # 앞 2단어를 먼저 넣지 않음
         self.assertEqual(self.block.count('$("q").value = query'), 1)      # 넣는 곳은 show() 한 곳
         self.assertIn("dealQueryWithin(() => fetchDealQuery(a), fallback, DEAL_WAIT_MS)", self.block)
-        self.assertIn("const DEAL_WAIT_MS = 3000;", self.block)
+        self.assertIn("const DEAL_WAIT_MS = 10000;", self.block)          # 중계로 8초쯤 걸려서 10초
 
     def test_wait_state(self):
         for s in ('q.value = "";', 'q.placeholder = "검색어 정리 중…";', "q.readOnly = true;", '$("btn").disabled = true;',
@@ -556,6 +578,14 @@ class DealFillScreenTest(unittest.TestCase):
     def test_cached_skips_wait(self):
         i = self.block.index("if (dealQueries.has(a.title)) return show(")
         self.assertLess(i, self.block.index("startDealWait()"))
+        self.assertLess(self.block.index("if (a.search_query) dealQueries.set(a.title, a.search_query)"), i)   # 미리 만든 검색어
+
+    def test_placeholder_animation_pauses(self):
+        html = (ROOT / "index.html").read_text(encoding="utf-8")
+        anim = html[html.index("(function typePlaceholder()"):]
+        anim = anim[:anim.index("})();")]
+        self.assertIn("if (dealWait) return setTimeout(step, 300);", anim)   # 0.1초마다 덮어쓰던 원인
+        self.assertIn("if (dealWait) return;", anim)                         # 움직임 줄이기 모드도
 
     def test_user_takes_over(self):
         self.assertIn('$("q").addEventListener("pointerdown", cancelDealWait);', self.block)
@@ -567,3 +597,45 @@ class DealFillScreenTest(unittest.TestCase):
         self.assertIn("뽐뿌 핫딜가", show)
         before = self.block[:self.block.index("const show = query =>")]
         self.assertIn('$("dealHint").hidden = true;', before)              # 기다리는 동안은 숨김
+
+
+
+class PrecomputeTest(QueryBase):
+    """알림을 저장할 때 검색어를 미리 만들어 watch_alerts.search_query에 저장."""
+    BROKEN_AT_SAVE = False
+
+    def test_saved_with_alert(self):
+        rows = self.db.tables["watch_alerts"]
+        self.assertEqual(len(rows), 6)                                         # 3개 글 × 2명
+        for r in rows:
+            self.assertEqual(r["search_query"], EXAMPLES[r["title"]])
+        alerts = self.client.get("/watch/my/alerts", headers=GOOD).get_json()["alerts"]
+        self.assertEqual({a["title"]: a["search_query"] for a in alerts}, EXAMPLES)   # 화면이 바로 씀
+        self.assertEqual(self.ask(alerts[0]["id"]).get_json()["cached"], True)
+        self.assertEqual(self.calls, [])                                       # 버튼을 눌러도 Gemini 안 부름
+
+    def test_gemini_once_per_title_and_skip_duplicates(self):
+        watch._query_cache.clear()
+        title = next(iter(EXAMPLES))
+        self.client.post("/watch/alerts", headers=N8N, json={"keyword": "김치", "title": title,
+                                                             "link": "https://ppomppu.co.kr/0", "posted_at": ""})
+        self.assertEqual(self.calls, [])                                       # 모두 이미 받은 글이면 Gemini 안 부름
+
+    def test_timeout_and_prompt(self):
+        self.assertEqual(watch.QUERY_TIMEOUT, 15)                              # Apps Script 중계가 8초쯤 걸림
+        self.assertIn("원산지·지역 수식어", watch.QUERY_SYSTEM)
+        self.assertIn("총각김치", watch.QUERY_SYSTEM)
+
+    def test_without_column_before_sql(self):
+        self.db.no_query_col = True
+        watch._query_cache.clear()
+        self.add("총각김치")
+        self.answer = "전라도식 총각김치"
+        r = self.client.post("/watch/alerts", headers=N8N, json={"keyword": "총각김치", "title": "[네이버] 국내산 전라도식 총각김치 2kg (9,400원/무료)",
+                                                                 "link": "https://ppomppu.co.kr/kimchi", "posted_at": ""})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.get_json()["saved"], 1)                             # 칸이 없어도 알림은 저장
+        d = self.client.get("/watch/my/alerts", headers=GOOD).get_json()
+        self.assertTrue(d["alerts"])                                           # 목록도 그대로
+        kimchi = [a for a in d["alerts"] if "총각김치" in a["title"]][0]
+        self.assertEqual(self.ask(kimchi["id"]).status_code, 200)
