@@ -1,0 +1,182 @@
+{
+  "name": "My workflow",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 10
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        0
+      ],
+      "id": "383ae099-66aa-464e-82e3-7720fe7f350b",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "url": "http://www.ppomppu.co.kr/rss.php?id=ppomppu",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.2,
+      "position": [
+        448,
+        0
+      ],
+      "id": "d9882100-51d9-443b-bb4a-3b684caa77d4",
+      "name": "RSS Read"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://pickit-31qt.onrender.com/watch/alerts",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "keyword",
+              "value": "={{ $json.keyword }}"
+            },
+            {
+              "name": "title",
+              "value": "={{ $json.title }}"
+            },
+            {
+              "name": "link",
+              "value": "={{ $json.link }}"
+            },
+            {
+              "name": "posted_at",
+              "value": "={{ $json.posted_at }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        992,
+        0
+      ],
+      "id": "90895b5c-1958-4104-b543-21c4ce7d5d9b",
+      "name": "HTTP Request",
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Pickit Watch Token"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "https://pickit-31qt.onrender.com/watch/keywords",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "X-Watch-Token",
+              "value": ""
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        224,
+        0
+      ],
+      "id": "3301df5b-6ba7-4b1b-b187-5b7ba92e8aec",
+      "name": "Get Keywords",
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Pickit Watch Token"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const norm = s => (s || '').toLowerCase().replace(/\\s+/g, ' ').trim();\nconst keywords = ($('Get Keywords').first().json.keywords || []).map(norm);\nconst out = [];\nfor (const item of $input.all()) {\n  const title = item.json.title || '';\n  for (const k of keywords) {\n    if (k && norm(title).includes(k)) {\n      out.push({ json: {\n        keyword: k,\n        title,\n        link: item.json.link,\n        posted_at: item.json.isoDate || new Date().toISOString()\n      }});\n    }\n  }\n}\nreturn out;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        0
+      ],
+      "id": "884d6b3e-2b2d-453b-a2f3-51dd984800e3",
+      "name": "Code in JavaScript"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Get Keywords",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RSS Read": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Keywords": {
+      "main": [
+        [
+          {
+            "node": "RSS Read",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "2fdb91b5-628e-4af4-a360-0fdbbaa2d5e1",
+  "meta": {},
+  "nodeGroups": [],
+  "id": "7YB1W1L14fQxgPHc",
+  "tags": []
+}
