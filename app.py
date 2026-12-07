@@ -52,6 +52,7 @@ import daily_report
 import members
 import report_crew
 import stats
+import gemini
 from gemini import EngineError, call_gemini
 from gemini import model_name as gemini_model
 import links
@@ -1271,6 +1272,20 @@ def admin_claude_check():
     return resp
 
 
+@app.get("/admin/gemini-check")
+def admin_gemini_check():
+    """admin 전용: 짧은 Gemini 호출 한 번 → {ok, mode(direct|proxy), model, ms, error(종류), message}. 답변 내용은 안 돌려줌."""
+    err = require_admin()
+    if err:
+        return err
+    out = gemini.check()
+    if not out["ok"]:
+        app.logger.warning("gemini-check 실패 (%s, 종류 %s): %s", out["mode"], out["error"], out["message"])
+    resp = jsonify(out)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 @app.get("/admin/stats")
 def admin_stats_api():
     """관리자 대시보드 데이터. 토큰 확인 → profiles.role이 admin인지 새로 확인 → SERVICE 키로 읽어서 정리.
@@ -1330,6 +1345,7 @@ def _build_report(report_id: str, day=None) -> dict:
     except EngineError as e:
         app.logger.warning("report failed: %s", e)
         reason = ("crewai" if str(e) == report_crew.UNAVAILABLE else "other" if "report-rules.md" in str(e)
+                  else "gemini_location" if e.kind == "location"
                   else "gemini_key" if e.code in (401, 403) or "GEMINI_API_KEY" in str(e) else "gemini")
         return {"state": "error", "id": report_id, "error": str(e), "reason": reason}
     except Exception:

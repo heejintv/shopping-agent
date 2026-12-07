@@ -244,6 +244,15 @@
       </div>
     </section>
 
+    <section class="panel" id="geminiPanel">
+      <div class="panel-head"><h2>Gemini 연결 확인</h2><span class="na">직접 호출인지 Apps Script 중계인지와 짧은 호출 한 번의 결과</span></div>
+      <div class="check-row">
+        <button type="button" class="ghost" id="geminiCheck">Gemini 연결 확인</button>
+        <span id="geminiResult" class="check-res" hidden></span>
+        <span id="geminiDetail" class="check-detail" aria-live="polite"></span>
+      </div>
+    </section>
+
     <section class="panel" id="reportPanel">
       <div class="panel-head"><h2>일일 운영 보고서</h2><span class="na">한국 시간 하루 집계 · AI 초안은 승인 전에 확인하세요</span></div>
       <div class="check-row">
@@ -509,6 +518,45 @@ async function claudeCheck() {
   }
 }
 $("claudeCheck").addEventListener("click", claudeCheck);
+
+// ---------- Gemini 연결 확인 (/admin/gemini-check: 직접/중계, 성공·실패, 응답 시간) ----------
+const GEMINI_KIND = { token: "키·비밀값", limit: "사용량 한도", timeout: "시간 초과", server: "Gemini 서버 장애",
+  location: "위치 차단 (중계 필요)", other: "기타" };
+const GEMINI_MODE = { proxy: "중계(Apps Script)", direct: "직접 호출" };
+
+function showGemini(ok, detail) {
+  const r = $("geminiResult");
+  r.hidden = false;
+  r.className = "check-res " + (ok ? "ok" : "fail");
+  r.textContent = ok ? "✅ 성공" : "❌ 실패";
+  $("geminiDetail").textContent = `${detail} · 확인 시각 ${nowText()}`;
+}
+
+async function geminiCheck() {
+  const btn = $("geminiCheck");
+  btn.disabled = true;
+  btn.textContent = "확인 중…";
+  try {
+    const t = await token();
+    if (!t) return showGate("관리자 계정으로 Pickit에 로그인한 뒤 다시 열어 주세요.");
+    if (base === null && !(await connect())) return showGemini(false, "검색 서버에 연결할 수 없어요");
+    const res = await fetch(`${base}/admin/gemini-check`, {
+      headers: { ...baseHeaders, Authorization: `Bearer ${t}` }, cache: "no-store" });
+    const d = await res.json().catch(() => ({}));
+    if (res.status === 401) return showGate("로그인이 만료됐어요. Pickit에서 다시 로그인해 주세요.");
+    if (res.status === 403) return showGate("이 계정은 관리자 권한이 없어요.");
+    if (!res.ok) return showGemini(false, d.error || `서버 오류 (${res.status})`);
+    const head = `${GEMINI_MODE[d.mode] || d.mode} · ${d.model} · 응답 ${fmtMs(d.ms)}`;
+    if (d.ok) return showGemini(true, head);
+    showGemini(false, `${head} · 에러 종류: ${GEMINI_KIND[d.error] || "기타"}${d.message ? ` (${d.message})` : ""}`);
+  } catch (e) {
+    showGemini(false, e instanceof TypeError ? "서버에 연결할 수 없어요" : "확인하지 못했어요");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Gemini 연결 확인";
+  }
+}
+$("geminiCheck").addEventListener("click", geminiCheck);
 
 // ---------- 일일 운영 보고서 (/admin/report: 뒤에서 만들고 상태를 물어봄) ----------
 let report = null, reportTimer = null;

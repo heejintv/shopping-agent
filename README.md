@@ -369,6 +369,8 @@ AI가 비교 이유에 "같은 점"이나 "상대가 더 나은 점"을 섞어 �
 | `CHAT_ENGINE` | `gemini` | 상담 챗봇 엔진. `gemini` 또는 `claude` |
 | `GEMINI_API_KEY` | — | Gemini API 키 ([발급](https://aistudio.google.com/apikey)) |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini 모델 이름 |
+| `GEMINI_PROXY_URL` | — | 있으면 Gemini를 Google Apps Script 중계(`proxy/gemini_proxy.gs`)로 호출. 서버 위치가 막힐 때("User location is not supported") 사용. 관리자 페이지 "Gemini 연결 확인"으로 점검 |
+| `GEMINI_PROXY_SECRET` | — | 중계 비밀값. Apps Script 스크립트 속성 `GEMINI_PROXY_SECRET`과 같은 값 (`GEMINI_PROXY_URL`을 쓸 때 필수) |
 | `DAILY_LIMIT` | `5` | 회원 한 명의 새 검색 하루 최대 횟수 |
 | `CHAT_DAILY_LIMIT` | `30` | 회원 한 명의 상담 하루 최대 횟수 |
 | `REPORT_CRON_TOKEN` | — | 매일 자동 보고서용 비밀 값 (32자 이상). GitHub Secrets와 Render에 같은 값. 없으면 자동 보고서 꺼짐 |

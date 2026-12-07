@@ -4,7 +4,9 @@ Google 검색 연동(grounding) + URL 읽기 도구를 켜고 Gemini에게 JSON�
 app.py의 JSON 스키마에 맞게 값을 정리해서 claude -p 결과와 똑같은 모양으로 돌려준다.
 (검색 도구와 응답 스키마 강제를 같이 못 쓰는 모델이 있어서, 텍스트로 받은 JSON을 직접 검사·정리함)
 
-환경변수: GEMINI_API_KEY (필수), GEMINI_MODEL (기본 gemini-3.5-flash-lite)
+환경변수: GEMINI_API_KEY (직접 호출할 때 필수), GEMINI_MODEL (기본 gemini-3.5-flash-lite)
+중계: GEMINI_PROXY_URL이 있으면 Gemini API 대신 Google Apps Script(proxy/gemini_proxy.gs)로 같은 요청 본문을 보낸다.
+      서버 위치(국가) 때문에 Gemini가 막힐 때 쓴다. GEMINI_PROXY_SECRET 필수, 이때 GEMINI_API_KEY는 Apps Script에만 둔다.
 상담 챗봇(chat.py)은 검색 도구 없이 답변만 받는 chat_gemini()를 쓴다.
 """
 
@@ -12,6 +14,7 @@ import base64
 import json
 import os
 import re
+import time
 
 DEFAULT_MODEL = "gemini-3.5-flash-lite"  # 2.5 계열은 새 사용자에게 막혀 있음(404)
 
@@ -19,9 +22,10 @@ DEFAULT_MODEL = "gemini-3.5-flash-lite"  # 2.5 계열은 새 사용자에게 막
 class EngineError(Exception):
     """화면에 그대로 보여줄 수 있는 오류 메시지. code는 API 상태 코드(429, 503 등, 모르면 None)."""
 
-    def __init__(self, message: str, code: int | None = None):
+    def __init__(self, message: str, code: int | None = None, kind: str | None = None):
         super().__init__(message)
         self.code = code
+        self.kind = kind   # 상태 코드로 못 나누는 원인 (예: "location" = 서버 위치 차단)
 
 
 def model_name() -> str:
@@ -105,7 +109,12 @@ JSON_INSTRUCTION = """
 """
 
 
+LOCATION_RE = re.compile(r"location is not supported|unsupported (user )?location", re.I)
+
+
 def _friendly_error(e: Exception) -> EngineError:
+    if isinstance(e, EngineError):   # 중계에서 이미 정리한 오류
+        return e
     err = _friendly_message(e)
     err.code = getattr(e, "code", None)
     return err
@@ -119,6 +128,9 @@ def _friendly_message(e: Exception) -> EngineError:
             return EngineError("Gemini API 사용 한도를 초과했어요. 잠시 후(또는 내일) 다시 시도하세요.")
         if code in (401, 403):
             return EngineError("Gemini API 키가 올바르지 않거나 권한이 없어요. GEMINI_API_KEY를 확인하세요.")
+        if LOCATION_RE.search(e.message or ""):
+            return EngineError("이 서버 위치(국가)에서는 Gemini API를 쓸 수 없어요. GEMINI_PROXY_URL(중계) 설정을 확인하세요.",
+                               kind="location")
         if code == 400:
             return EngineError(f"Gemini 요청이 거절됐어요: {e.message or '잘못된 요청'}")
         if code == 404:
@@ -129,10 +141,91 @@ def _friendly_message(e: Exception) -> EngineError:
     name = type(e).__name__.lower()
     if "timeout" in name:
         return EngineError("Gemini 응답 시간이 너무 오래 걸렸어요. 다시 시도해 주세요.")
+    if proxy_url() and ("connect" in name or "network" in name):
+        return EngineError("Gemini 중계(Apps Script)에 연결하지 못했어요. GEMINI_PROXY_URL을 확인하세요.")
     return EngineError(f"Gemini 호출 실패: {type(e).__name__}")
 
 
+def proxy_url() -> str:
+    return (os.environ.get("GEMINI_PROXY_URL") or "").strip()
+
+
+def mode() -> str:
+    """"proxy"(Apps Script 중계) 또는 "direct"(Gemini API 직접)."""
+    return "proxy" if proxy_url() else "direct"
+
+
+# ---------- 중계 (Google Apps Script) ----------
+
+def _rest_contents(contents) -> list:
+    if isinstance(contents, str):
+        return [{"role": "user", "parts": [{"text": contents}]}]
+    return [c.model_dump(mode="json", by_alias=True, exclude_none=True) for c in contents]
+
+
+def rest_body(contents, config) -> dict:
+    """SDK의 generate_content(contents, config) → Gemini REST generateContent 요청 본문 (camelCase, 바이트는 base64)."""
+    cfg = config.model_dump(mode="json", by_alias=True, exclude_none=True) if config is not None else {}
+    for k in ("automaticFunctionCalling", "httpOptions", "shouldReturnHttpResponse"):   # SDK에서만 쓰는 값
+        cfg.pop(k, None)
+    body = {"contents": _rest_contents(contents)}
+    si = cfg.pop("systemInstruction", None)
+    if si:
+        body["systemInstruction"] = {"parts": [{"text": si}]} if isinstance(si, str) else si
+    for k in ("tools", "toolConfig", "safetySettings", "cachedContent", "labels"):
+        if k in cfg:
+            body[k] = cfg.pop(k)
+    if cfg:
+        body["generationConfig"] = cfg
+    return body
+
+
+class _ProxyModels:
+    def __init__(self, url: str, secret: str, timeout: int):
+        self.url, self.secret, self.timeout = url, secret, timeout
+
+    def generate_content(self, model: str, contents, config=None):
+        """genai Client.models.generate_content와 같은 모양으로 받아 Apps Script에 POST → GenerateContentResponse.
+        Apps Script는 HTTP 상태 코드를 못 바꿔서 {"status": Gemini 상태 코드, "body": Gemini 응답 JSON}으로 받는다.
+        비밀값은 본문에 넣음 (Apps Script doPost는 요청 헤더를 읽을 수 없음)."""
+        import httpx
+        from google.genai import errors, types
+        payload = {"secret": self.secret, "model": model, "request": rest_body(contents, config)}
+        # Apps Script는 302로 결과 주소로 보냄 → 따라가야 함 (httpx는 POST→GET으로 바꿔서 따라감)
+        resp = httpx.post(self.url, json=payload, timeout=self.timeout, follow_redirects=True)
+        try:
+            out = resp.json()
+        except ValueError:
+            out = None
+        if not isinstance(out, dict) or "status" not in out:
+            raise EngineError(f"Gemini 중계(Apps Script) 응답이 올바르지 않아요 (HTTP {resp.status_code}). "
+                              "배포 주소와 '모든 사용자' 접근 설정을 확인하세요.", resp.status_code if resp.status_code >= 400 else 502)
+        status, body = int(out.get("status") or 0), out.get("body")
+        err = (body or {}).get("error") if isinstance(body, dict) else None
+        if status == 401 and isinstance(err, dict) and err.get("status") == "PROXY_UNAUTHORIZED":
+            raise EngineError("Gemini 중계 비밀값이 맞지 않아요. GEMINI_PROXY_SECRET과 스크립트 속성을 확인하세요.", 401)
+        if status != 200:
+            cls = errors.ServerError if status >= 500 else errors.ClientError
+            raise cls(status, body if isinstance(body, dict) else {"error": {"code": status, "message": str(body)[:300]}})
+        return types.GenerateContentResponse.model_validate_json(json.dumps(body))
+
+
+class _ProxyClient:
+    def __init__(self, url: str, secret: str, timeout: int):
+        self.models = _ProxyModels(url, secret, timeout)
+
+
 def _client(timeout: int):
+    url = proxy_url()
+    if url:
+        secret = os.environ.get("GEMINI_PROXY_SECRET")
+        if not secret:
+            raise EngineError("GEMINI_PROXY_SECRET 환경변수가 설정되지 않았어요 (GEMINI_PROXY_URL을 쓸 때 필수).")
+        try:
+            from google.genai import types
+        except ImportError:
+            raise EngineError("google-genai 패키지가 없어요. pip install -r requirements.txt 를 실행하세요.")
+        return _ProxyClient(url, secret, timeout), types
     key = os.environ.get("GEMINI_API_KEY")
     if not key:
         raise EngineError("GEMINI_API_KEY 환경변수가 설정되지 않았어요.")
@@ -245,3 +338,17 @@ def step_call(system: str, contents: list[dict], tools: dict, timeout: int, usag
             texts.append(part.text)
     # 최종 답이 비어 있어도 오류로 보지 않음 (화면이 실행 결과로 대신 안내)
     return {"type": "text", "text": "".join(texts).strip()}
+
+
+def check(timeout: int = 30) -> dict:
+    """관리자 "Gemini 연결 확인": 아주 짧은 호출 한 번 → {ok, mode, model, ms, error(종류), message}."""
+    import claude_errors
+    t = time.time()
+    out = {"mode": mode(), "model": model_name()}
+    try:
+        chat_gemini("짧게 답해.", "OK라고만 답해.", timeout)
+        out.update(ok=True, error=None, message=None)
+    except EngineError as e:
+        out.update(ok=False, error=claude_errors.error_kind(e), message=str(e))
+    out["ms"] = round((time.time() - t) * 1000)
+    return out

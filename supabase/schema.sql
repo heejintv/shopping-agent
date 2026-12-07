@@ -179,7 +179,7 @@ create index if not exists usage_logs_created on public.usage_logs (created_at d
 
 -- 11) usage_logs.outcome: ⚡ 명령이 어떻게 끝났는지
 --     ok · rejected · ask_cancelled · approve_cancelled · search_cancelled · cannot · too_many · error · waiting(아직 안 끝남)
---     usage_logs.error_kind: 검색 실패 종류 (token · limit · timeout · server · db · other)
+--     usage_logs.error_kind: 검색 실패 종류 (token · limit · timeout · server · location · db · other)
 --     usage_logs.log_id: ⚡ 명령이 끝났을 때 서버가 같은 줄의 outcome을 고치기 위한 무작위 값
 alter table public.usage_logs add column if not exists outcome text;
 alter table public.usage_logs add column if not exists error_kind text;

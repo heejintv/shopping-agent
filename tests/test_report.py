@@ -228,10 +228,10 @@ class BadCommandTest(unittest.TestCase):
 
 class ErrorKindTest(unittest.TestCase):
     def test_saved_kind_first(self):
-        rows = [row("11-19 10:00", status="error", error_kind=k) for k in ("token", "limit", "server", "db", "timeout")]
+        rows = [row("11-19 10:00", status="error", error_kind=k) for k in ("token", "limit", "server", "location", "db", "timeout")]
         v = values(dr.build(rows + [row("11-19 10:00", status="error")], EVENTS, NOW))
         # 저장된 종류가 EVENTS의 401·429·504와 같은 실패라서 두 번 세지 않음 → 종류 없는 1건은 기타
-        self.assertEqual([v[f"search.fail_{k}"] for k in dr.FAIL_KINDS], [1, 1, 1, 1, 1, 1])
+        self.assertEqual([v[f"search.fail_{k}"] for k in dr.FAIL_KINDS], [1, 1, 1, 1, 1, 1, 1])
 
     def test_classify(self):
         E = gemini.EngineError

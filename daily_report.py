@@ -20,7 +20,7 @@ TOP = 5
 TEXT_MAX = 80
 FAILED = ("error", "timeout")
 FAIL_KINDS = {"token": "로그인·토큰", "limit": "AI 사용량 한도", "timeout": "시간 초과", "server": "AI 서버 장애",
-              "db": "회원 DB 연결", "other": "기타(원인 로그 없음 포함)"}
+              "location": "Gemini 위치 차단", "db": "회원 DB 연결", "other": "기타(원인 로그 없음 포함)"}
 # 잘 안 된 ⚡ 명령: usage_logs.outcome → 이름 (status=error·timeout도 error로 셈)
 BAD_OUTCOMES = {"error": "오류", "rejected": "검사(validate) 거부", "ask_cancelled": "되물음 후 취소",
                 "approve_cancelled": "승인 카드 취소", "cannot": "할 수 없다는 답변",
@@ -385,7 +385,7 @@ def has_mismatch(report: dict) -> bool:
 
 # ---------- 실행 로그 (report_runs) ----------
 
-RUN_REASONS = {"no_data": "자료 없음", "gemini": "Gemini 오류", "gemini_key": "Gemini 키 오류", "token": "토큰 오류",
+RUN_REASONS = {"no_data": "자료 없음", "gemini": "Gemini 오류", "gemini_key": "Gemini 키 오류", "gemini_location": "Gemini 위치 차단", "token": "토큰 오류",
                "exists": "이미 있음", "busy": "다른 보고서를 만드는 중", "db": "Supabase 오류", "save": "저장 실패",
                "crewai": "CrewAI 없음", "mismatch": "숫자 불일치", "other": "기타 오류"}
 RUN_STATUS = {"ok": "성공", "failed": "실패", "skipped": "건너뜀"}
