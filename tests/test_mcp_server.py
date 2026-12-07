@@ -180,6 +180,33 @@ class McpServerTest(unittest.TestCase):
         mcp_server.list_recent_logs(limit=0)
         self.assertEqual(self.params("usage_logs")["limit"], "1")
 
+    def test_recent_logs_date_range_and_offset(self):
+        self.db["usage_logs"] = [{"id": i, "created_at": "t", "action": "search", "status": "ok"} for i in range(50)]
+        r = mcp_server.list_recent_logs(limit=50, start="2026-11-07", end="2026-12-06", offset=50)
+        q = self.params("usage_logs")
+        self.assertEqual(q["and"], "(created_at.gte.2026-11-07T00:00:00+09:00,created_at.lt.2026-12-07T00:00:00+09:00)")
+        self.assertEqual((q["offset"], q["limit"], q["order"]), ("50", "50", "created_at.desc,id.desc"))
+        self.assertEqual((r["count"], r["offset"], r["next_offset"]), (50, 50, 100))   # 꽉 참 → 다음 페이지
+        self.db["usage_logs"] = self.db["usage_logs"][:3]
+        r = mcp_server.list_recent_logs(limit=50, start="2026-12-01", offset=100)
+        q = self.params("usage_logs")
+        self.assertEqual(q["and"], "(created_at.gte.2026-12-01T00:00:00+09:00)")
+        self.assertEqual(r["next_offset"], None)   # 끝
+        mcp_server.list_recent_logs(end="2026-12-06", offset=-5)
+        q = self.params("usage_logs")
+        self.assertEqual(q["and"], "(created_at.lt.2026-12-07T00:00:00+09:00)")
+        self.assertNotIn("offset", q)   # 음수는 0으로
+        mcp_server.list_recent_logs()
+        self.assertNotIn("and", self.params("usage_logs"))   # 범위 없으면 제한 없음
+
+    def test_recent_logs_bad_range(self):
+        n = len(self.reqs)
+        for kw in ({"start": "2026/11/07"}, {"end": "2026-02-30"}, {"start": "2026-12-06", "end": "2026-11-07"},
+                   {"start": "2026-11-07),or=(id.gt.0"}):
+            r = mcp_server.list_recent_logs(**kw)
+            self.assertFalse(r["ok"], kw)
+        self.assertEqual(len(self.reqs), n)   # 잘못된 범위면 부르지 않음
+
     def test_latest_report(self):
         self.assertIsNone(mcp_server.get_latest_report()["report"])
         metrics = [{"id": "search.total", "label": "검색 요청 수", "value": 12, "unit": "회"},

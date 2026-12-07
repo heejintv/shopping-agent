@@ -28,6 +28,7 @@ from mcp.types import ToolAnnotations
 BASE_DIR = Path(__file__).resolve().parent
 TEXT_MAX = 30
 LOG_MAX = 50
+OFFSET_MAX = 100_000
 RUN_MAX = 50
 FAV_MAX = 50
 RENDER_LOG_MAX = 100       # Render /v1/logs 한 번에 최대 100건
@@ -187,17 +188,40 @@ def get_usage_stats(date: str = "") -> dict:
     }
 
 
+def _day_range(start: str, end: str) -> tuple[datetime | None, datetime | None]:
+    """KST 날짜(2026-11-19 모양) 범위 → [start 00:00, end 다음날 00:00). 비우면 그쪽은 제한 없음."""
+    s, e = daily_report.parse_day(start or ""), daily_report.parse_day(end or "")
+    if s and e and s > e:
+        raise ValueError("start가 end보다 늦어요.")
+    to_dt = lambda d: datetime(d.year, d.month, d.day, tzinfo=KST)   # noqa: E731
+    return (to_dt(s) if s else None), (to_dt(e) + timedelta(days=1) if e else None)
+
+
 @mcp.tool(annotations=READ_ONLY)
-def list_recent_logs(limit: int = 20, action: str | None = None, status: str | None = None) -> dict:
-    """최근 사용 기록(usage_logs) 최신순, 최대 50건.
+def list_recent_logs(limit: int = 20, action: str | None = None, status: str | None = None,
+                     start: str = "", end: str = "", offset: int = 0) -> dict:
+    """사용 기록(usage_logs) 최신순, 한 번에 최대 50건.
     action: search | chat | compare (⚡ 명령은 chat 중 kind="⚡"). status: ok | cached | limited | cancelled | timeout | error.
+    start·end: KST 날짜(2026-11-19 모양, 둘 다 그날 포함). 비우면 제한 없음.
+    offset: 건너뛸 건수(페이지). 50건 넘게 보려면 결과의 next_offset을 다음 offset으로 다시 부름 (null이면 끝).
     이메일은 읽지 않고 user_id는 가명, 검색어·명령은 개인정보를 가린 앞 30자만."""
+    try:
+        since, until = _day_range(start, end)
+    except ValueError as e:
+        return _fail(e)
     if action and action not in ACTIONS:
         return {"ok": False, "error": f"action은 {', '.join(ACTIONS)} 중 하나예요."}
     if status and status not in STATUSES:
         return {"ok": False, "error": f"status는 {', '.join(STATUSES)} 중 하나예요."}
     n = _clamp(limit, 1, LOG_MAX, 20)
-    params = {"order": "created_at.desc", "limit": str(n)}
+    skip = _clamp(offset, 0, OFFSET_MAX, 0)
+    params = {"order": "created_at.desc,id.desc", "limit": str(n)}   # id로 순서를 고정해 페이지가 겹치지 않게
+    if skip:
+        params["offset"] = str(skip)
+    rng = [f"created_at.gte.{since.isoformat()}"] if since else []
+    rng += [f"created_at.lt.{until.isoformat()}"] if until else []
+    if rng:
+        params["and"] = f"({','.join(rng)})"
     if action:
         params["action"] = f"eq.{action}"
     if status:
@@ -218,7 +242,9 @@ def list_recent_logs(limit: int = 20, action: str | None = None, status: str | N
             "engine": r.get("engine"), "duration_ms": r.get("duration_ms"),
             "outcome": r.get("outcome"), "error_kind": r.get("error_kind"),
         })
-    return {"ok": True, "count": len(out), "logs": out}
+    more = len(rows) >= n   # 꽉 찼으면 다음 페이지가 있을 수 있음 (딱 n건이면 다음 호출이 0건)
+    return {"ok": True, "count": len(out), "offset": skip, "next_offset": skip + len(out) if more else None,
+            "start": start or None, "end": end or None, "logs": out}
 
 
 @mcp.tool(annotations=READ_ONLY)
