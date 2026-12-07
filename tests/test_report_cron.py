@@ -233,7 +233,7 @@ class FilesTest(unittest.TestCase):
         self.yml = (ROOT / ".github/workflows/daily-report.yml").read_text(encoding="utf-8")
 
     def test_workflow(self):
-        for s in ('cron: "0 0 * * *"', "workflow_dispatch:", "permissions: {}", "/health", "for attempt in 1 2 3",
+        for s in ('cron: "37 23 * * *"', "workflow_dispatch:", "permissions: {}", "/health", "for attempt in 1 2 3",
                   "${{ secrets.REPORT_CRON_TOKEN }}"):
             self.assertIn(s, self.yml)
         self.assertEqual(self.yml.count("secrets."), 1)

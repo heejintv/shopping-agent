@@ -1,10 +1,10 @@
 name: daily-report
-# 매일 KST 오전 9시에 Render 서버를 깨워 "어제" 보고서를 만들게 한다.
+# 매일 KST 오전 8시 37분에 Render 서버를 깨워 "어제" 보고서를 만들게 한다.
 # 보고서 내용은 서버가 Supabase에만 저장한다. 이 저장소와 실행 로그는 공개라 상태(state)만 남긴다.
 
 on:
   schedule:
-    - cron: "0 0 * * *"   # UTC 0시 = KST 9시
+    - cron: "37 23 * * *"   # UTC 23:37 = KST 08:37 (정각 혼잡 피함)
   workflow_dispatch:
 
 permissions: {}   # 저장소를 읽거나 쓸 필요 없음
