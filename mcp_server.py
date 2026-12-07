@@ -8,6 +8,8 @@ Claude Code가 프로젝트 .mcp.json으로 실행한다: .venv/bin/python mcp_s
 - Render API는 로그 조회(GET /v1/services/{id}, GET /v1/logs)만. 재배포·설정 변경 등 다른 API는 부르지 않는다.
   RENDER_API_KEY·RENDER_SERVICE_ID는 .env에서 읽어 요청에만 쓰고, 결과에는 넣지 않는다 (로그 내용의 키·이메일도 가림)
 - stdio 방식이라 표준 출력(print)에는 아무것도 쓰지 않는다 (MCP 메시지가 깨짐)
+- MCP로 도구가 불릴 때마다 logs/mcp_calls.log에 한 줄: 시각(KST)·도구 이름·결과 건수·"MCP 경유".
+  인자·결과 내용·키·개인정보는 기록하지 않는다 (logs/는 .gitignore)
 """
 
 import hashlib
@@ -56,7 +58,46 @@ import daily_report  # noqa: E402
 import members  # noqa: E402
 from admin_stats import KST  # noqa: E402
 
-mcp = FastMCP("pickit")
+CALL_LOG = BASE_DIR / "logs" / "mcp_calls.log"
+
+
+def _result_count(result) -> str:
+    """결과 건수만 (내용은 기록 안 함). 목록 도구는 count, 한 건짜리 도구는 1건/0건, 실패는 오류."""
+    if not isinstance(result, dict) or not result.get("ok"):
+        return "결과 0건(오류)"
+    if isinstance(result.get("count"), int):
+        return f"결과 {result['count']}건"
+    if "report" in result:
+        return f"결과 {1 if result['report'] else 0}건"
+    return "결과 1건"
+
+
+def log_call(name: str, result) -> None:
+    """호출 로그 한 줄. 기록 실패는 도구 결과에 영향 주지 않음 (print 금지: stdio가 깨짐)."""
+    line = f"{datetime.now(KST):%Y-%m-%d %H:%M:%S} KST | {name} | {_result_count(result)} | MCP 경유\n"
+    try:
+        CALL_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with CALL_LOG.open("a", encoding="utf-8") as f:
+            f.write(line)
+    except (OSError, ValueError):
+        pass
+
+
+class LoggedFastMCP(FastMCP):
+    """MCP 요청(tools/call)으로 들어온 호출만 기록. 파이썬에서 함수를 직접 부르면 기록하지 않음."""
+
+    async def call_tool(self, name, arguments):
+        tool = self._tool_manager.get_tool(name)
+        try:
+            raw = await self._tool_manager.call_tool(name, arguments, context=self.get_context())
+        except Exception:
+            log_call(str(name)[:50] if tool else "알 수 없는 도구", None)
+            raise
+        log_call(name, raw)
+        return tool.fn_metadata.convert_result(raw)
+
+
+mcp = LoggedFastMCP("pickit")
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 WEB_READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True)
 FAIL_KIND_IDS = tuple(f"search.fail_{k}" for k in daily_report.FAIL_KINDS)

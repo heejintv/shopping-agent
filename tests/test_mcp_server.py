@@ -5,6 +5,8 @@
 - 이메일·user_id 가림, 검색어·명령 앞 30자, 최대 건수 제한
 - 보고서 요약·실행 기록·내 찜·서버 상태
 - Render 로그 검색: GET만, Render 키·서비스 ID가 결과에 안 나옴, 로그 속 키·이메일 가림
+- 호출 로그(logs/mcp_calls.log): MCP 경유 호출만 한 줄씩, 키·인자·결과 내용 없음
+- tools/mcp_client_test.py: 결과 요약·로그 줄 세기
 
 실행: python -m unittest discover -s tests -v
 """
@@ -14,6 +16,7 @@ import io
 import json
 import os
 import sys
+import tempfile
 import unittest
 import urllib.error
 import urllib.parse
@@ -25,8 +28,10 @@ sys.path.insert(0, str(ROOT))
 
 try:
     import mcp_server
+    sys.path.insert(0, str(ROOT / "tools"))
+    import mcp_client_test
 except ImportError:   # mcp 패키지가 없으면 건너뜀
-    mcp_server = None
+    mcp_server = mcp_client_test = None
 
 SECRET = "sb_secret_TEST_DO_NOT_LEAK_123"
 RENDER_KEY = "rnd_TESTrenderKEYdoNOTleak99"
@@ -64,6 +69,12 @@ class McpServerTest(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
         p = mock.patch.object(mcp_server.daily_report, "load_events", lambda s, e: [])
+        p.start()
+        self.addCleanup(p.stop)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.call_log = Path(tmp.name) / "logs" / "mcp_calls.log"   # 진짜 logs/에는 쓰지 않음
+        p = mock.patch.object(mcp_server, "CALL_LOG", self.call_log)
         p.start()
         self.addCleanup(p.stop)
 
@@ -292,6 +303,85 @@ class McpServerTest(unittest.TestCase):
             self.assertFalse(r["ok"])
             self.assertIn("RENDER_API_KEY, RENDER_SERVICE_ID", r["error"])
             self.assertEqual(len(self.reqs), n)   # 키가 없으면 부르지 않음
+
+    # ---------- 호출 로그 ----------
+
+    def mcp_call(self, name, args=None):
+        """MCP 요청(tools/call)과 같은 경로로 부름."""
+        return asyncio.run(mcp_server.mcp.call_tool(name, args or {}))
+
+    def log_lines(self):
+        return self.call_log.read_text(encoding="utf-8").splitlines() if self.call_log.exists() else []
+
+    def test_call_log_one_line_per_mcp_call(self):
+        self.db["report_runs"] = [{"id": i, "at": "2026-12-07T08:37:00+09:00", "source": "auto", "status": "ok"}
+                                  for i in range(3)]
+        self.db["reports"] = [{"date": "2026-12-06", "status": "draft", "report": {}}]
+        self.mcp_call("list_report_runs", {"limit": 3})
+        self.mcp_call("get_latest_report")
+        lines = self.log_lines()
+        self.assertEqual(len(lines), 2)
+        self.assertRegex(lines[0], r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d KST \| list_report_runs \| 결과 3건 \| MCP 경유$")
+        self.assertRegex(lines[1], r"\| get_latest_report \| 결과 1건 \| MCP 경유$")
+
+    def test_call_log_no_secrets_args_or_content(self):
+        self.db["usage_logs"] = [{"created_at": "2026-12-07T10:00:00+09:00", "user_id": UID, "action": "search",
+                                  "status": "ok", "query": "hong@example.com 에어팟"}]
+        self.mcp_call("list_recent_logs", {"limit": 5})
+        self.mcp_call("search_render_logs", {"keyword": "비밀검색어"})   # 가짜 Render 응답엔 ownerId가 없어 오류
+        for t in ("usage_logs", "reports"):
+            self.db[t] = 500
+        self.mcp_call("list_recent_logs")
+        self.mcp_call("get_latest_report")
+        text = self.call_log.read_text(encoding="utf-8")
+        self.assertEqual(len(text.splitlines()), 4)
+        for leak in (SECRET, RENDER_KEY, SERVICE_ID, UID, "hong@example.com", "에어팟", "비밀검색어", "limit", "Supabase"):
+            self.assertNotIn(leak, text)
+        self.assertIn("| list_recent_logs | 결과 1건 |", text)
+        self.assertEqual(text.count("결과 0건(오류)"), 3)
+
+    def test_call_log_only_via_mcp(self):
+        mcp_server.list_report_runs()   # 파이썬에서 직접 부르면 기록 안 함
+        self.assertEqual(self.log_lines(), [])
+        with self.assertRaises(Exception):
+            self.mcp_call("no_such_tool_" + SECRET)
+        self.assertEqual(self.log_lines()[-1].split(" | ")[1:], ["알 수 없는 도구", "결과 0건(오류)", "MCP 경유"])
+
+    def test_call_log_write_failure_ignored(self):
+        with mock.patch.object(mcp_server, "CALL_LOG", Path(self.call_log.parent / "x\0bad")):
+            self.mcp_call("get_latest_report")   # 기록 실패해도 결과는 정상
+
+    def test_mcp_result_unchanged(self):
+        self.db["report_runs"] = [{"id": 1, "at": "a", "source": "manual", "status": "ok"}]
+        direct = mcp_server.list_report_runs(3)
+        out = self.mcp_call("list_report_runs", {"limit": 3})
+        self.assertEqual(json.loads(out[0].text), direct)   # MCP로 받은 결과가 함수 결과와 같음
+
+    # ---------- tools/mcp_client_test.py ----------
+
+    def test_client_helpers(self):
+        c = mcp_client_test
+        self.assertEqual(c.count_lines(self.call_log), 0)
+        self.call_log.parent.mkdir(parents=True)
+        self.call_log.write_text("a\nb\n", encoding="utf-8")
+        self.assertEqual(c.count_lines(self.call_log), 2)
+        self.assertIn("저장된 보고서 없음", c.summarize_report({"ok": True, "report": None}))
+        rep = {"ok": True, "report": {"date": "2026-12-06", "status": "draft", "source": "auto", "anomalies": ["x"],
+                                      "cards": [{"label": "검색", "value": 5, "unit": "건"}]}}
+        self.assertEqual(c.summarize_report(rep), "2026-12-06 · draft · auto · 이상 징후 1건\n    검색 5건")
+        runs = {"ok": True, "count": 1, "runs": [{"at": "t", "source": "auto", "report_date": "d", "status": "성공"}]}
+        self.assertEqual(c.summarize_runs(runs), "1건\n    t · auto · d · 성공")
+        self.assertEqual(c.summarize_runs({"ok": False, "error": "e"}), "실패: e")
+
+    def test_client_reads_structured_result(self):
+        from mcp.types import CallToolResult, TextContent
+        res = CallToolResult(content=[TextContent(type="text", text='{"ok": true, "count": 0}')],
+                             structuredContent={"ok": True, "count": 2})
+        self.assertEqual(mcp_client_test.result_dict(res), {"ok": True, "count": 2})
+        res = CallToolResult(content=[TextContent(type="text", text='{"ok": true, "count": 0}')])
+        self.assertEqual(mcp_client_test.result_dict(res), {"ok": True, "count": 0})
+        res = CallToolResult(content=[TextContent(type="text", text="boom")], isError=True)
+        self.assertFalse(mcp_client_test.result_dict(res)["ok"])
 
     def test_mcp_json_registered(self):
         cfg = json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]["pickit"]
