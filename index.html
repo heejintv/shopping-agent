@@ -393,6 +393,19 @@
   #chatCount { padding: 0 14px 8px; font-size: 12px; color: var(--muted); text-align: right; }
   .pick-link { color: inherit; font-weight: 700; text-decoration: underline; text-decoration-color: var(--accent); text-underline-offset: 3px; }
   .msg.bot .see { display: inline-block; margin-top: 6px; font-weight: 600; color: var(--accent); }
+  /* ⚡ 찜 결과 카드: 상태 배지 + 작은 상품 카드(상품명·가격) + 버튼. 실패는 빨간 카드 */
+  .msg.wish-res { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; }
+  .wish-state { display: inline-block; padding: 3px 10px; border-radius: 99px; font-size: 12px; font-weight: 700; white-space: nowrap; }
+  .wish-state.on { background: color-mix(in srgb, var(--bad) 12%, var(--card)); color: var(--bad); }
+  .wish-state.off, .wish-state.already { border: 1px solid var(--line); background: var(--card); color: var(--muted); }
+  .wish-res-item { align-self: stretch; display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0;
+                   padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+  .wish-res-item b { flex: 1; min-width: 0; font-size: 14px; line-height: 1.35; word-break: keep-all; overflow-wrap: anywhere; }
+  .wish-res-item .pr { flex: none; font-weight: 700; white-space: nowrap; }
+  .msg.wish-res .act-opts { margin-top: 0; align-items: center; }
+  .msg.wish-res .act-ask, .msg.wish-res .see { margin-top: 0; }
+  .msg.wish-res.fail { border: 1px solid var(--bad); background: color-mix(in srgb, var(--bad) 8%, var(--card)); }
+  .wish-fail { color: var(--bad); font-size: 14px; font-weight: 700; word-break: keep-all; overflow-wrap: anywhere; }
   /* 챗봇이 추천한 상품 강조 (메인 색 하나로)
      ① 시머: 비스듬한 흰 빛 줄기가 왼쪽→오른쪽으로 한 번 (0.9초)
      ② 글로우 펄스: 가까운 진한 빛 + 멀리 퍼지는 연한 빛이 숨 쉬듯 두 번 (2초)
@@ -524,6 +537,17 @@
   .heart[aria-pressed=true] { color: var(--accent); }
   .pick > .heart { position: absolute; top: 14px; right: 12px; }
   td.model .heart { float: right; margin: -4px -4px 0 6px; font-size: 18px; }
+  /* ⚡ 찜 결과: 하트 튀기 + 카드 테두리(표는 행 배경) 잠깐 강조 + 헤더 찜 개수 튀기 */
+  #wishCount { display: inline-block; }
+  @keyframes wishBump { 40% { transform: scale(1.45); } }
+  @keyframes heartPop { 40% { transform: scale(1.5); } }
+  @keyframes wishFlash { from, 50% { box-shadow: 0 0 0 2px var(--accent); } }
+  @keyframes wishTint { from, 50% { background-color: var(--accent-soft); } }
+  #wishCount.bump { animation: wishBump .45s ease-out; }
+  .heart.pop { animation: heartPop .5s ease-out; }
+  .pick.wish-flash { animation: wishFlash 1.2s ease-out; }
+  #tbody tr.wish-flash { animation: wishTint 1.2s ease-out; }
+  @media (prefers-reduced-motion: reduce) { #wishCount.bump, .heart.pop, .pick.wish-flash, #tbody tr.wish-flash { animation: none; } }
 
   /* 찜 목록·비교 시트 */
   .sheet-bg { position: fixed; inset: 0; z-index: 30; display: none; background: rgba(15,20,30,.42); }
@@ -1985,12 +2009,118 @@ const favoritesForServer = () => favoritesByRecent().map(favForServer);
 // 찜 취소했던 상품을 그대로 다시 찜 (하트 버튼과 같은 저장 순서: 화면 → DB)
 function reWish(w) {
   wishList.unshift({ ...w, saved_at: new Date().toISOString() });
-  cloudWishAdd(wishList[0]);
-  cloudWishRemove(wishList.slice(WISH_MAX).map(x => x.key));
+  const saving = [cloudWishAdd(wishList[0]), cloudWishRemove(wishList.slice(WISH_MAX).map(x => x.key))];
   wishList = wishList.slice(0, WISH_MAX);
   recentlyRemoved = recentlyRemoved.filter(x => x.key !== w.key);
   saveWish();
   refreshWish();
+  return allSaved(saving);
+}
+
+// ⚡·[되돌리기]용 찜/찜 빼기: 기존 찜 함수(toggleWish·reWish)로 바꾸고 DB 저장 결과를 기다림
+// 저장에 실패하면 화면도 원래대로 되돌림 → 결과 카드는 실제 저장 결과만 보여 줌
+// → {ok, already?} | {ok: false, reason}
+async function actWish(item, want) {
+  const key = wishKey(item);
+  if (isWished(key) === want) return { ok: true, already: true };
+  const at = wishList.findIndex(w => w.key === key);
+  const saved = wishList[at];
+  const live = (shownResult?.products || []).find(x => wishKey(x) === key);
+  const who = authUser?.id;
+  const r = await (want && !live ? reWish(item) : toggleWish(live || item, shownResult));
+  if (who !== authUser?.id) return { ok: false, reason: "그사이 로그인 상태가 바뀌었어요" };
+  if (!r.ok) {
+    if (want) {
+      wishList = wishList.filter(w => w.key !== key);
+      if (!live) recentlyRemoved = [item, ...recentlyRemoved.filter(w => w.key !== key)].slice(0, 10);
+    } else if (!isWished(key)) {
+      wishList.splice(at, 0, saved);
+    }
+    saveWish();
+    refreshWish();
+  } else if (!want && saved) {   // 찜 뺀 상품은 "다시 찜해줘"용으로 기억
+    recentlyRemoved = [saved, ...recentlyRemoved.filter(w => w.key !== key)].slice(0, 10);
+  }
+  return r;
+}
+
+// ⚡ 찜 결과를 결과 목록에 바로 보여 줌: 하트 튀기 + 카드 테두리 잠깐 강조. 스크롤은 하지 않음
+// → 그 상품 카드(또는 표의 행)가 지금 화면 안에 보이면 true
+function replayClass(el, cls, ms) {
+  el.classList.remove(cls);
+  void el.offsetWidth;   // 연달아 바뀌어도 애니메이션이 처음부터 나오게
+  el.classList.add(cls);
+  clearTimeout(el._replay?.[cls]);
+  el._replay = { ...el._replay, [cls]: setTimeout(() => el.classList.remove(cls), ms) };
+}
+function pulseWish(key) {
+  const covered = $("chatBox").classList.contains("open") && matchMedia("(max-width: 520px)").matches;   // 휴대폰: 채팅창이 화면을 덮음
+  let seen = false;
+  for (const h of document.querySelectorAll(".heart")) {
+    if (h.dataset.wkey !== key || h.offsetParent === null) continue;
+    const box = h.closest(".pick, #tbody tr") || h;
+    replayClass(h, "pop", 600);
+    replayClass(box, "wish-flash", 1300);
+    const r = box.getBoundingClientRect();
+    if (!covered && r.bottom > 0 && r.top < innerHeight) seen = true;
+  }
+  return seen;
+}
+
+// ⚡ 찜 결과 카드: 작은 상품 카드(상품명·가격) + 상태 배지 + [되돌리기] [찜 목록 보기] (+ 화면 밖이면 "결과에서 보기")
+// c = {state: "on"|"off"|"already"|"fail", item, reason?, verb?}. 글자는 모두 textContent
+const WISH_STATE = { on: "♥ 찜 완료", off: "♡ 찜 해제", already: "이미 찜한 상품" };
+function chatWishCard(c) {
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  const div = chatAdd("bot wish-res" + (c.state === "fail" ? " fail" : ""), "");
+  const item = c.item || {};
+  const box = el("div", "wish-res-item");
+  const badge = el("span", "wish-state", "");
+  const setState = st => { badge.className = "wish-state " + st; badge.textContent = WISH_STATE[st]; };
+  const price = typeof item.price === "number" ? fmtPrice(item.price, item.currency) : "가격 정보 없음";
+  box.append(el("b", "", productLabel(item) || item.name || "상품"), el("span", "pr", price));
+  if (c.state === "fail") {
+    div.append(el("div", "wish-fail", `${c.verb || "찜하지"} 못했어요: ${c.reason || "알 수 없는 오류"}`), box);
+    $("chatLog").scrollTop = $("chatLog").scrollHeight;
+    return div;
+  }
+  setState(c.state);
+  const btns = el("div", "act-opts");
+  if (c.state !== "already") {
+    const undo = el("button", "act-ask", "되돌리기");
+    undo.type = "button";
+    undo.addEventListener("click", async () => {
+      undo.disabled = true;
+      const want = c.state === "off";   // 찜 해제를 되돌리면 다시 찜, 찜을 되돌리면 찜 빼기
+      const r = await actWish(item, want);
+      if (!r.ok) {
+        undo.disabled = false;
+        return chatWishCard({ state: "fail", item, reason: r.reason, verb: want ? "찜하지" : "찜을 빼지" });
+      }
+      setState(want ? "on" : "off");
+      undo.textContent = "되돌렸어요";
+      pulseWish(wishKey(item));
+    });
+    btns.append(undo);
+  }
+  const list = el("button", "act-ask", "찜 목록 보기");
+  list.type = "button";
+  list.addEventListener("click", () => { renderWishSheet(); openSheet("wishSheet"); });
+  btns.append(list);
+  if (c.pid != null) {   // 결과 카드가 화면 밖: 스크롤하지 않고 링크만 (누르면 그때 이동)
+    const see = el("a", "see", "👉 결과에서 보기");
+    see.href = "#";
+    see.addEventListener("click", e => {
+      e.preventDefault();
+      const p = shownResult?.products?.[c.pid];
+      if (p && wishKey(p) === wishKey(item)) highlightProduct(c.pid);
+      else toast("지금 검색 결과에 없는 상품이에요");
+    });
+    btns.append(see);
+  }
+  div.append(badge, box, btns);
+  $("chatLog").scrollTop = $("chatLog").scrollHeight;
+  return div;
 }
 
 // 찜 목록 (찜한 시각 최근순) → 서버 get_favorites·remove_favorite(favorite_number)의 번호 기준
@@ -2174,22 +2304,22 @@ async function runClientTool(pending, progress) {
     const p = pending.product || {};
     const data = () => ({ favorites: favoritesForServer() });
     if (isWished(p.key)) {   // 그사이 하트로 찜했어도 토글(해제)하지 않음
-      return done({ ok: true, already: true, name: p.name, message: "이미 찜한 상품이에요" }, { summary: "이미 찜 (실행 0회)", data: data(), target: p.name });
+      return done({ ok: true, already: true, name: p.name, message: "이미 찜한 상품이에요" }, { summary: "이미 찜 (실행 0회)", data: data(), target: p.name,
+        card: { state: "already", item: wishList.find(w => w.key === p.key) } });
     }
     const idx = products.findIndex(x => wishKey(x) === p.key);
-    const removed = recentlyRemoved.find(w => w.key === p.key);
-    if (idx >= 0) {
-      toggleWish(products[idx], shownResult);   // 하트 버튼과 같은 함수
-      highlightProduct(idx);                    // 찜한 상품 카드 강조
-    } else if (removed) {
-      reWish(removed);
-    } else {
-      return done({ error: "그 상품이 지금 화면에 없어요." }, { summary: "상품 없음", data: data() });
+    const item = idx >= 0 ? products[idx] : recentlyRemoved.find(w => w.key === p.key);
+    if (!item) return done({ error: "그 상품이 지금 화면에 없어요." }, { summary: "상품 없음", data: data() });
+    const r = await actWish(item, true);   // 하트 버튼과 같은 함수(toggleWish) → DB 저장 결과까지 기다림
+    if (!r.ok) {
+      return done({ error: `찜하지 못했어요: ${r.reason}` }, { summary: `저장 실패 (${r.reason})`, data: data(), target: p.name,
+        card: { state: "fail", item, reason: r.reason } });
     }
+    const seen = pulseWish(p.key);   // 결과 목록: 하트 튀기 + 테두리 강조 (스크롤 안 함)
     return done({ ok: true, name: p.name, before, after: wishList.length }, {
       summary: `찜 ${before}→${wishList.length}`, data: data(), target: p.name,
       message: `♥ ${jo(q(p.name), "을/를")} 찜했어요.`,
-      see: idx >= 0 ? { pid: idx, onPick: highlightProduct, label: "👉 결과에서 보기" } : null });
+      card: { state: "on", item, pid: idx >= 0 && !seen ? idx : null } });
   }
   if (name === "remove_favorite") {
     const favs = favoritesByRecent();
@@ -2202,11 +2332,17 @@ async function runClientTool(pending, progress) {
     if (!p) return done({ error: `${jo(q(args.name || `${args.number}번`), "을/를")} 찾지 못했어요.` }, { summary: "못 찾음", data: data() });
     if (!isWished(wishKey(p))) return done({ error: `${jo(q(productLabel(p)), "은/는")} 찜 목록에 없어요.` }, { summary: "찜에 없음", data: data() });
     const saved = wishList.find(w => w.key === wishKey(p));
-    if (saved) recentlyRemoved = [saved, ...recentlyRemoved.filter(w => w.key !== saved.key)].slice(0, 10);
-    toggleWish(p, shownResult);
+    const r = await actWish(saved || p, false);   // 기존 찜 함수(toggleWish) → DB 저장 결과까지 기다림
+    if (!r.ok) {
+      return done({ error: `찜을 빼지 못했어요: ${r.reason}` }, { summary: `저장 실패 (${r.reason})`, data: data(), target: productLabel(p),
+        card: { state: "fail", item: saved || p, reason: r.reason, verb: "찜을 빼지" } });
+    }
+    const idx = products.findIndex(x => wishKey(x) === wishKey(p));
+    const seen = pulseWish(wishKey(p));
     return done({ ok: true, name: productLabel(p), before, after: wishList.length }, {
       summary: `찜 ${before}→${wishList.length}`, data: data(), target: productLabel(p),
-      message: `♡ ${jo(q(productLabel(p)), "을/를")} 찜에서 뺐어요.` });
+      message: `♡ ${jo(q(productLabel(p)), "을/를")} 찜에서 뺐어요.`,
+      card: { state: "off", item: saved || p, pid: idx >= 0 && !seen ? idx : null } });
   }
   if (name === "open_favorites") {   // 사용자가 찜 목록을 열어/보여 달라고 할 때만 (서버 validate가 이 도구만 창을 엶)
     renderWishSheet(); openSheet("wishSheet");
@@ -2304,6 +2440,7 @@ async function runAct(sentence, opts = {}) {
       }
       if (who !== authUser?.id) return;
       show(`${callLabel(p.call?.name, p.call?.args)} → ${r.summary}`);
+      if (r.card) chatWishCard(r.card);   // 찜/찜 빼기 결과는 실제 저장 결과로 바로 카드에
       if (r.message) message = r.message;
       if (r.see) see = r.see;
       if (r.target && !targets.includes(r.target)) targets.push(r.target);
@@ -2575,12 +2712,14 @@ function heartBtn(p, pid) {
     aria-label="${on ? "찜 해제" : "찜하기"}" title="${on ? "찜 해제" : "찜하기"}">${on ? "♥" : "♡"}</button>`;
 }
 
+// 화면은 바로 바꾸고, DB 저장 결과를 Promise로 돌려줌 → {ok} | {ok: false, reason} (하트 버튼은 기다리지 않음)
 function toggleWish(p, d) {
   const key = wishKey(p);
+  const saving = [];
   if (isWished(key)) {
     wishList = wishList.filter(w => w.key !== key);
     wishChecked.delete(key);
-    cloudWishRemove([key]);
+    saving.push(cloudWishRemove([key]));
   } else {
     wishList.unshift({
       key, brand: p.brand || "", model: p.model,
@@ -2592,12 +2731,13 @@ function toggleWish(p, d) {
       query: d?.query || "", condition: d?.condition || null,
       saved_at: new Date().toISOString(),
     });
-    cloudWishAdd(wishList[0]);
-    cloudWishRemove(wishList.slice(WISH_MAX).map(w => w.key));   // 100개를 넘어 밀려난 것
+    saving.push(cloudWishAdd(wishList[0]));
+    saving.push(cloudWishRemove(wishList.slice(WISH_MAX).map(w => w.key)));   // 100개를 넘어 밀려난 것
     wishList = wishList.slice(0, WISH_MAX);
   }
   saveWish();
   refreshWish();
+  return allSaved(saving);
 }
 
 // ---------- 회원 찜 (Supabase favorites) ----------
@@ -2608,22 +2748,34 @@ const wishTime = w => Date.parse(w.saved_at) || 0;
 const wishFromRow = r => ({ ...(r.item || {}), key: r.item_key, query: r.query ?? r.item?.query ?? "", saved_at: r.created_at });
 const wishRow = (uid, w) => ({ user_id: uid, item_key: w.key, item: w, query: String(w.query || "").slice(0, 300) || null });
 
+// 저장 실패 이유 (화면에 보여 줄 짧은 문구. 서버 오류 원문은 콘솔에만)
+function wishFailReason(err) {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return "인터넷 연결이 끊겼어요";
+  const s = `${err?.code || ""} ${err?.status || ""} ${err?.message || ""}`;
+  if (/42501|PGRST301|JWT|\b40[13]\b/i.test(s)) return "로그인이 만료됐거나 권한이 없어요";
+  if (err instanceof TypeError || /fetch|network/i.test(s)) return "저장 서버에 연결할 수 없어요";
+  return "저장 서버에서 오류가 났어요";
+}
+// DB 작업 하나 → {ok} | {ok: false, reason}. 비회원(DB 없음)은 이 기기 저장이라 ok
 async function cloudOp(run) {
   const uid = authUser?.id;
-  if (!sb || !uid) return;
+  if (!sb || !uid) return { ok: true };
   try {
     const { error } = await run(uid);
     if (error) throw error;
+    return { ok: true };
   } catch (err) {
     console.warn("찜 저장 실패", err);
     if (authUser?.id === uid) setStatus("🟡 찜 목록을 저장하지 못했어요. 새로고침 후 다시 시도해 주세요.", "bad");
+    return { ok: false, reason: wishFailReason(err) };
   }
 }
+const allSaved = ps => Promise.all(ps).then(rs => rs.find(r => !r.ok) || { ok: true });
 function cloudWishAdd(w) {
-  cloudOp(uid => sb.from("favorites").upsert([wishRow(uid, w)], { onConflict: "user_id,item_key", ignoreDuplicates: true }));
+  return cloudOp(uid => sb.from("favorites").upsert([wishRow(uid, w)], { onConflict: "user_id,item_key", ignoreDuplicates: true }));
 }
 function cloudWishRemove(keys) {
-  if (keys.length) cloudOp(uid => sb.from("favorites").delete().eq("user_id", uid).in("item_key", keys));
+  return keys.length ? cloudOp(uid => sb.from("favorites").delete().eq("user_id", uid).in("item_key", keys)) : Promise.resolve({ ok: true });
 }
 function cloudWishClear() {
   cloudOp(uid => sb.from("favorites").delete().eq("user_id", uid));
@@ -2670,7 +2822,11 @@ async function offerGuestWish(uid) {
 }
 
 function refreshWish() {
-  $("wishCount").textContent = wishList.length;
+  const cnt = $("wishCount");
+  if (cnt.textContent !== String(wishList.length)) {
+    cnt.textContent = wishList.length;
+    replayClass(cnt, "bump", 500);   // 헤더 찜 개수: 숫자가 바뀔 때 짧게 튐
+  }
   for (const b of document.querySelectorAll(".heart")) {
     const on = isWished(b.dataset.wkey);
     b.setAttribute("aria-pressed", String(on));
