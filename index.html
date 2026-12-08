@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta name="pickit-build" content="37e200821a9a">
+<meta name="pickit-build" content="499b64af7e57">
 <script>
 // 새 배포 확인: GitHub Pages는 index.html도 10분 캐시함 → 작은 version.json을 캐시 없이 받아 이 페이지의 빌드 번호와 비교.
 // 다르면 index.html을 새로 받아(cache: "reload"로 브라우저 캐시도 갈아 끼움) 한 번만 새로고침. 빌드 번호는 tools/asset_version.py가 넣음
@@ -764,9 +764,80 @@
                              animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
     .sk-card::after, .sk-table::after { display: none; }
   }
+
+  /* 첫 접속 인트로: 파란 화면 가운데 로고·이름이 떠오르고 → 화면이 열리며 검색창 자리 잡기. 전체 1.5초 이내
+     JS가 멈춰도 introOut 끝에서 visibility: hidden이라 화면을 막지 않음. 판단은 body 맨 앞 스크립트(shouldShowIntro) */
+  #intro { display: none; }
+  html.intro-on #intro { display: flex; position: fixed; inset: 0; z-index: 1000; align-items: center; justify-content: center;
+    padding: 24px; box-sizing: border-box; cursor: pointer; color: #fff; text-align: center;
+    background: linear-gradient(135deg, #1d4ed8, #2563eb 45%, #60a5fa);
+    animation: introOut .45s ease-in 1s forwards; }
+  #intro .intro-in { max-width: 100%; animation: introRise .65s cubic-bezier(.2,.8,.2,1) both; }
+  #intro svg { width: 76px; height: 76px; filter: drop-shadow(0 8px 24px rgba(0,0,0,.18)); }
+  #intro .intro-name { display: flex; align-items: baseline; justify-content: center; gap: 8px; margin-top: 10px; }
+  #intro .intro-name b { font-size: 44px; font-weight: 800; letter-spacing: -.03em; line-height: 1.1; }
+  #intro .intro-name span { font-size: 18px; font-weight: 600; opacity: .85; }
+  #intro p { margin: 14px 0 0; font-size: 17px; font-weight: 600; word-break: keep-all; overflow-wrap: anywhere;
+    opacity: 0; animation: introFade .4s ease-out .4s forwards; }
+  @keyframes introRise { from { opacity: 0; transform: translateY(22px) scale(.9); } }
+  @keyframes introFade { to { opacity: .95; } }
+  @keyframes introOut { to { opacity: 0; transform: scale(1.08); visibility: hidden; } }
+  @keyframes introSettle { from { opacity: 0; transform: translateY(16px) scale(.97); } }
+  html.intro-on #f { animation: introSettle .4s ease-out 1.05s both; }
+  @media (max-width: 520px) { #intro svg { width: 64px; height: 64px; } #intro .intro-name b { font-size: 36px; } #intro p { font-size: 15px; } }
+  @media (prefers-reduced-motion: reduce) { #intro { display: none !important; } html.intro-on #f { animation: none; } }
 </style>
 </head>
 <body>
+<script>
+// intro-decide:start (tests/test_intro.py가 node로 실행)
+// 첫 접속 인트로를 보일지: 처음 한 번만. 움직임 줄이기·공유 링크(?q=)·자동 검사(봇)·sessionStorage 오류면 건너뜀
+function shouldShowIntro(w) {
+  try {
+    if (w.matchMedia("(prefers-reduced-motion: reduce)").matches) return false;
+    if (new URLSearchParams(w.location.search).has("q")) return false;
+    if (w.navigator.webdriver || /bot|crawl|spider|slurp|headless|lighthouse|preview|facebookexternalhit/i.test(w.navigator.userAgent || "")) return false;
+    if (w.sessionStorage.getItem("pickit:intro")) return false;
+    w.sessionStorage.setItem("pickit:intro", "1");
+    return true;
+  } catch (_) { return false; }
+}
+// intro-decide:end
+if (shouldShowIntro(window)) document.documentElement.classList.add("intro-on");
+</script>
+<div id="intro" aria-hidden="true">
+  <div class="intro-in">
+    <svg viewBox="0 0 32 32">
+      <path d="M11 11V9a5 5 0 0 1 10 0v2" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/>
+      <path d="M6 11h20l-1.4 15.3A3 3 0 0 1 21.6 29H10.4a3 3 0 0 1-3-2.7z" fill="#fff"/>
+      <path d="M11.4 19.6l3.3 3.3 6-6.5" fill="none" stroke="#2563eb" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <div class="intro-name"><b>Pickit</b><span>픽잇</span></div>
+    <p>고민은 짧게, 선택은 정확하게</p>
+  </div>
+</div>
+<script>
+// intro-end:start (tests/test_intro.py가 node로 실행)
+// 1.5초 뒤 또는 아무 곳이나 누르거나 키를 누르면 바로 정리. 다른 스크립트(서버 연결·로그인 확인)는 기다리지 않음
+function endIntroSetup() {
+  const el = document.getElementById("intro");
+  if (!el) return;
+  if (!document.documentElement.classList.contains("intro-on")) return el.remove();
+  let t = null;
+  const end = () => {
+    clearTimeout(t);
+    document.documentElement.classList.remove("intro-on");
+    el.remove();
+    removeEventListener("pointerdown", end, true);
+    removeEventListener("keydown", end, true);
+  };
+  t = setTimeout(end, 1500);
+  addEventListener("pointerdown", end, true);
+  addEventListener("keydown", end, true);
+}
+// intro-end:end
+try { endIntroSetup(); } catch (_) { document.documentElement.classList.remove("intro-on"); }
+</script>
 <main>
   <header class="top-row">
     <a class="brand" href="./" aria-label="Pickit 홈"><svg class="logo anim" viewBox="0 0 32 32" aria-hidden="true">
