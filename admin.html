@@ -619,12 +619,16 @@ function showReport(d) {
   mountReport($("reportBody"), d);
 }
 
+// verdict:start (tests/test_report_style.py가 node로 실행)
+// 숫자 검증이 통과한 판정은 모두 초록 "✅ 숫자 검증 통과"만 (남은 의견은 근거 탭 맨 아래). 숫자가 틀렸을 때만 빨간 경고
 const VERDICT_OK = ["검토 통과", "숫자 검증 통과 (AI 최종 검토 생략)"];
-const verdictOk = d => VERDICT_OK.includes(d.verdict);
+const verdictOk = d => VERDICT_OK.includes(d.verdict) || String(d.verdict ?? "").startsWith("숫자 검증 통과");
+const verdictText = d => verdictOk(d) ? "✅ 숫자 검증 통과" : "⚠️ " + d.verdict;
+// verdict:end
 function showVerdict(el, d) {
   el.hidden = false;
   el.className = "check-res " + (verdictOk(d) ? "ok" : "fail");
-  el.textContent = (verdictOk(d) ? "✅ " : "⚠️ ") + d.verdict;
+  el.textContent = verdictText(d);
 }
 const reportMeta = d => `${d.aggregates.date}${d.aggregates.label ? ` · ${d.aggregates.label}` : ""} · 수정 ${d.fixes}번 · Gemini ${d.calls}번 · 토큰 ${num(d.tokens)}개`
   + (d.state === "approved" ? ` · 승인됨 ${fmtTime(d.approved_at)}` : "");
@@ -675,7 +679,7 @@ function mountReport(root, d) {
       <td class="num">${val(a.value, a.unit)}</td><td class="num">${esc(a.op)} ${val(a.threshold, a.unit)}</td>
       <td>${a.triggered == null ? "판정 안 함" : a.triggered ? "⚠️ 이상" : "정상"}</td></tr>`).join(""))
     + list("⚡ 개선 제안", d.draft.suggestions)],
-    ["근거", (d.problems.length ? list("검토 지적", d.problems) : "")
+    ["근거", (d.problems.length && !verdictOk(d) ? list("검토 지적", d.problems) : "")
     + `<details open><summary>숫자별 근거 (${d.checks.length}개)</summary>`
     + table(`<th>위치</th><th class="num">초안</th><th class="num">집계값</th><th>항목</th><th>출처</th><th>결과</th>`,
       d.checks.map(c => `<tr class="${c.ok ? "" : "row-bad"}"><td>${where[c.section]} ${c.line}번째 줄</td><td class="num">${evBtn(c.id, esc(c.number || "보기"))}</td>
@@ -686,7 +690,8 @@ function mountReport(root, d) {
       agg.metrics.map(m => `<tr><td class="text">${esc(m.label)}${m.text ? `: “${esc(m.text)}”` : ""}</td>
       <td class="num">${evBtn(m.id, val(m.value, m.unit))}</td><td class="text">${esc(m.source)}</td></tr>`).join(""))
     + `${list("참고", agg.notes)}</details><details><summary>시간대별·그래프 표</summary>`
-    + Object.values(charts).map(c => `<h3>${esc(c.title)} <span class="na">${esc(c.source)}</span></h3>${chartTable(c)}`).join("") + "</details>"],
+    + Object.values(charts).map(c => `<h3>${esc(c.title)} <span class="na">${esc(c.source)}</span></h3>${chartTable(c)}`).join("") + "</details>"
+    + (d.problems.length && verdictOk(d) ? `<div class="meter-note">검토 AI 남은 의견: ${d.problems.map(x => citeHtml(x, labels)).join(" · ")}</div>` : "")],
   ];
   (root.charts || []).forEach(c => c.destroy());
   root.charts = null;        // 그래프 탭을 처음 열 때 그림 (숨은 칸에서는 크기가 0)

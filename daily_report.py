@@ -12,6 +12,7 @@ from collections import Counter
 from datetime import date, datetime, timedelta
 
 import claude_errors
+import polish
 import stats
 from admin_stats import CHAT_ACTIONS, GEMINI_CALLED, KST, _int, _when
 
@@ -30,7 +31,8 @@ TOOL_NAMES = {"add_favorite": "찜", "remove_favorite": "찜 빼기", "compare_f
               "open_favorites": "목록 열기", "logout": "로그아웃"}
 # 여러 이상 징후 중 요약의 "할 일"에 쓸 순서 (앞이 더 중요)
 PRIORITY = ("rule.fail_rate", "rule.gemini_rate", "rule.limited_users", "rule.avg_sec", "rule.other_rate")
-NO_TODO = "특별히 할 일 없음"
+NO_TODO = "특별히 할 일은 없어요"
+NO_TODO_OLD = "특별히 할 일 없음"   # 12/08 전에 저장된 보고서의 문구 (통과로 인정, 화면에서는 새 문구로)
 CARDS = ("search.total", "action.total", "search.avg_sec", "search.fail_rate")   # 화면 맨 위 숫자 카드
 # 요약 1줄(사용량)·2줄(성능)에 있어야 하는 근거
 USAGE_KEYS = ("search.total", "search.ok", "search.cached", "chat.total", "action.total", "gemini.calls", "users.limited")
@@ -479,14 +481,40 @@ def bad_todo(draft: dict, agg: dict) -> list[str]:
     second, third = draft["summary"][1:3]
     top = top_anomaly(agg["anomalies"])
     plain = third.strip().rstrip(". ")
+    none = plain in (NO_TODO, NO_TODO_OLD)
     if not top:
-        return [] if plain == NO_TODO else [f'summary 3번째 줄: 이상 징후가 없으니 "{NO_TODO}"이라고만 써야 함']
-    out = [f"summary 3번째 줄: 이상 징후({top['label']})가 있으니 할 일을 써야 함"] if plain == NO_TODO else []
+        return [] if none else [f'summary 3번째 줄: 이상 징후가 없으니 "{NO_TODO}"라고만 써야 함']
+    out = [f"summary 3번째 줄: 이상 징후({top['label']})가 있으니 할 일을 써야 함"] if none else []
     used = _numbers(second, agg["date"])
     keys, values = {k for _, k in used if k}, {v for v, _ in used}
     for v, k in _numbers(third, agg["date"]):
         if k in keys or (k is None and v in values):
             out.append(f"summary 3번째 줄: 2번째 줄 숫자({v:,g})를 반복함 (할 일 문장만 쓰기)")
+    return out
+
+
+def _todo_polite(body: str) -> str:
+    """할 일 명사형 "~고치기"·"~검토하기" → "~고쳐 보세요"·"~검토해 보세요" (못 바꾸면 "~기를 권해요")."""
+    stem = body[-2]
+    conj = "해" if stem == "하" else polish._conj(stem)
+    return body[:-2] + conj + " 보세요" if conj else body + "를 권해요"
+
+
+def polite_summary(lines: list) -> list:
+    """AI 요약 줄의 끝맺음을 해요체로 (화면에 보여 줄 때만, 저장된 원문·숫자·근거는 그대로)."""
+    out = []
+    for line in lines or []:
+        if not isinstance(line, str):
+            out.append(line)
+            continue
+        text = line.strip()
+        plain = text.rstrip(". ")
+        if plain in (NO_TODO, NO_TODO_OLD):
+            out.append(NO_TODO)
+        elif len(plain) > 1 and plain.endswith("기"):
+            out.append(_todo_polite(plain) + text[len(plain):])
+        else:
+            out.append(polish.polite(text))
     return out
 
 

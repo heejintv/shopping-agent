@@ -1663,9 +1663,17 @@ NO_DRAFT = "승인할 초안이 없거나 바뀌었어요. 다시 확인해 주�
 _report: dict = {"state": "none"}        # none | running | draft | approved | error
 
 
+def _polished(report: dict | None) -> dict | None:
+    """보여 줄 때만 AI 요약 끝맺음을 해요체로 (저장된 원문·검증 값은 그대로, 복사본만 바꿈)."""
+    draft = (report or {}).get("draft")
+    if not isinstance(draft, dict) or not isinstance(draft.get("summary"), list):
+        return report
+    return {**report, "draft": {**draft, "summary": daily_report.polite_summary(draft["summary"])}}
+
+
 def _report_response(status: int = 200):
     with _report_lock:
-        resp = jsonify(_report)
+        resp = jsonify(_polished(_report))
     resp.status_code = status
     resp.headers["Cache-Control"] = "no-store"
     return resp
@@ -1812,7 +1820,7 @@ def admin_report_approve():
 
 def _auto_view(row: dict) -> dict:
     """reports 한 줄 → 화면이 쓰는 보고서 모양."""
-    return {**(row.get("report") or {}), "state": row["status"], "id": row["id"],
+    return {**(_polished(row.get("report")) or {}), "state": row["status"], "id": row["id"],
             "created_at": row.get("created_at"), "approved_at": row.get("approved_at")}
 
 
