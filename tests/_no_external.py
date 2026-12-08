@@ -20,7 +20,8 @@ import unittest
 SECRET_ENV = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
               "GEMINI_API_KEY", "GEMINI_PROXY_URL", "GEMINI_PROXY_SECRET",
               "SUPABASE_URL", "SUPABASE_SERVICE_KEY", "SUPABASE_SERVICE_ROLE_KEY",
-              "REPORT_CRON_TOKEN", "RENDER_API_KEY", "RENDER_SERVICE_ID")
+              "REPORT_CRON_TOKEN", "RENDER_API_KEY", "RENDER_SERVICE_ID",
+              "SEARCH_CACHE_DB")   # 비밀값은 아니지만 .env에 1이 있어도 테스트는 실제 DB에 쓰지 않게
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0", ""}
 BLOCKED_PROGRAMS = {"claude", "claude.exe", "curl", "wget"}
 

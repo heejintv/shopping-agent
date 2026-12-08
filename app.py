@@ -86,8 +86,14 @@ DATA_DIR = Path(os.environ.get("DATA_DIR") or BASE_DIR)
 CACHE_DIR = DATA_DIR / "cache"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 # 검색 결과 캐시를 Supabase search_cache 표에 저장·읽기 (Render 무료 서버는 재시작하면 cache/가 지워짐).
-# Render에서만 기본으로 켬 (내 PC·테스트는 SEARCH_CACHE_DB=1일 때만). DB가 실패하면 cache/ 파일로 대신함
-SEARCH_CACHE_DB = ON_RENDER or os.environ.get("SEARCH_CACHE_DB") == "1"
+# Render에서만 기본으로 켬 (내 PC는 SEARCH_CACHE_DB=1일 때만, 테스트는 늘 꺼짐). DB가 실패하면 cache/ 파일로 대신함
+
+
+def cache_db_enabled(env=os.environ) -> bool:
+    return (env.get("RENDER") or "").lower() == "true" or env.get("SEARCH_CACHE_DB") == "1"
+
+
+SEARCH_CACHE_DB = cache_db_enabled()
 
 # 회원 한 명의 하루 한도 (members.py가 Supabase usage_logs에서 셈)
 DAILY_LIMIT = int(os.environ.get("DAILY_LIMIT") or "5")
@@ -695,10 +701,28 @@ def write_json_atomic(path: Path, data: dict) -> None:
         tmp.unlink(missing_ok=True)
 
 
+def cache_quality(data: dict | None) -> tuple[int, int, int]:
+    """(별점 수 + 링크 수, 별점 있는 상품 수, 링크 있는 상품 수). 같은 검색어를 덮어쓸지 비교할 때."""
+    products = (data or {}).get("products") or []
+    rated = sum(1 for p in products if isinstance(p, dict) and isinstance(p.get("rating"), (int, float)))
+    linked = sum(1 for p in products if isinstance(p, dict) and p.get("url"))
+    return rated + linked, rated, linked
+
+
 def save_cache(path: Path, data: dict) -> None:
-    """검색 결과 저장: DB(search_cache) + 파일(DB 실패 때 쓸 예비)."""
+    """검색 결과 저장: DB(search_cache) + 파일(DB 실패 때 쓸 예비).
+    같은 검색어가 DB에 있으면 별점·링크가 같거나 더 많을 때만 덮어씀 (내 PC·Render 결과가 서로 덮어쓰지 않게)."""
     write_json_atomic(path, data)
     if SEARCH_CACHE_DB:
+        try:
+            old = cache_db.get(path.stem)
+        except members.MemberError as e:
+            app.logger.warning("search_cache compare failed (saving new): %s", e)
+            old = None
+        if old and cache_quality(old)[0] > cache_quality(data)[0]:
+            app.logger.info("search_cache kept better result: %s (기존 %s > 새 %s)",
+                            path.stem, cache_quality(old)[0], cache_quality(data)[0])
+            return
         try:
             cache_db.put(path.stem, data)
         except members.MemberError as e:
