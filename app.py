@@ -335,6 +335,8 @@ _locks_guard = threading.Lock()
 
 # ngrok은 요청을 127.0.0.1로 전달하면서 이런 헤더를 붙인다. 하나라도 있으면 외부 요청
 PROXY_HEADERS = ("X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-IP", "Forwarded")
+DEV_ORIGINS = {"http://localhost:5000", "http://127.0.0.1:5000"}
+REMOTE_REPORT_PATHS = ("/admin/report", "/admin/report/approve")   # 내 PC 관리자 화면이 Render로 보내는 경로
 LOCAL_ORIGINS = {ALLOWED_ORIGIN, "http://localhost:5000", "http://127.0.0.1:5000"} | ({PUBLIC_URL} if PUBLIC_URL else set())
 
 
@@ -786,8 +788,10 @@ def query_lock(path: Path) -> threading.Lock:
 @app.after_request
 def cors(resp):
     # GitHub Pages(heejintv.github.io)에서 온 요청만 허용. 다른 사이트는 브라우저가 차단
-    if request.headers.get("Origin") == ALLOWED_ORIGIN:
-        resp.headers["Access-Control-Allow-Origin"] = ALLOWED_ORIGIN
+    # 예외: 내 PC에서 연 관리자 화면(localhost:5000)이 보고서 만들기·승인만 Render로 보냄 (토큰 헤더, 쿠키 없음)
+    origin = request.headers.get("Origin")
+    if origin == ALLOWED_ORIGIN or (origin in DEV_ORIGINS and request.path in REMOTE_REPORT_PATHS):
+        resp.headers["Access-Control-Allow-Origin"] = origin
         # ngrok 무료 도메인의 경고 페이지를 건너뛰는 헤더를 브라우저가 보낼 수 있게 허용
         # Content-Type: 챗봇(/chat)이 JSON을 POST로 보냄, Authorization: 챗봇에 Supabase 로그인 토큰을 같이 보냄
         resp.headers["Access-Control-Allow-Headers"] = "ngrok-skip-browser-warning, Content-Type, Authorization"
@@ -826,7 +830,8 @@ def server_error(e):
 
 @app.get("/health")
 def health():
-    return jsonify(ok=True, **limit_info())
+    # report: 이 서버에서 보고서를 만들 수 있는지 (내 PC에 Python 3.12가 없으면 관리자 화면이 Render로 보냄)
+    return jsonify(ok=True, report=report_crew.available(), **limit_info())
 
 
 @app.get("/")

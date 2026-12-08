@@ -333,7 +333,7 @@ const cfgUrl = k => String(window.APP_CONFIG?.[k] || "").trim().replace(/\/+$/, 
 const RENDER_URL = cfgUrl("RENDER_URL");
 const NGROK_URL = cfgUrl("SERVER_URL");
 const LOCAL_URL = location.port === "5000" || (RENDER_URL && location.origin === RENDER_URL) ? "" : "http://localhost:5000";
-let base = null, baseHeaders = {};
+let base = null, baseHeaders = {}, baseInfo = {};
 
 async function connect() {
   const tries = [[LOCAL_URL, {}, 2000]];
@@ -343,7 +343,7 @@ async function connect() {
     const wake = url === RENDER_URL ? setTimeout(() => { $("meta").textContent = "⏳ 서버를 깨우는 중이에요 (최대 1분)"; }, 2500) : null;
     try {
       const res = await fetch(url + "/health", { headers: h, signal: AbortSignal.timeout(ms) });
-      if (res.ok) { base = url; baseHeaders = h; return true; }
+      if (res.ok) { base = url; baseHeaders = h; baseInfo = await res.json().catch(() => ({})); return true; }
     } catch (_) { /* 다음 주소 */ }
     finally { if (wake) clearTimeout(wake); }
   }
@@ -572,6 +572,23 @@ $("geminiCheck").addEventListener("click", geminiCheck);
 
 // ---------- 일일 운영 보고서 (/admin/report: 뒤에서 만들고 상태를 물어봄) ----------
 let report = null, reportTimer = null;
+const RETRY = "잠시 후 다시 눌러 주세요";
+
+// reportserver:start (tests/test_report_remote.py가 node로 실행)
+// 보고서를 만들 서버: 내 PC에 Python 3.12(crewai)가 없으면(/health report=false) Render로. 결과는 같은 Supabase에 저장됨
+// wake: 버튼을 눌렀을 때만 잠든 Render를 /health로 깨움 (최대 1분). 처음 열 때는 짧게만 물어봄
+let reportBase = null;
+async function reportServer(wake) {
+  if (reportBase) return reportBase;
+  if (baseInfo?.report !== false || !RENDER_URL || base === RENDER_URL) return { url: base, headers: baseHeaders };
+  if (wake) $("reportMsg").textContent = "⏳ 보고서 서버(Render)를 깨우는 중이에요 (최대 1분)";
+  try {
+    const res = await fetch(RENDER_URL + "/health", { signal: AbortSignal.timeout(wake ? 60000 : 3000) });
+    if (res.ok) return (reportBase = { url: RENDER_URL, headers: {} });
+  } catch (_) { /* 잠들었거나 연결 안 됨 */ }
+  return null;
+}
+// reportserver:end
 
 async function reportCall(path, method = "GET", body) {
   clearTimeout(reportTimer);
@@ -580,18 +597,23 @@ async function reportCall(path, method = "GET", body) {
     const t = await token();
     if (!t) return showGate("관리자 계정으로 Pickit에 로그인한 뒤 다시 열어 주세요.");
     if (base === null && !(await connect())) throw new TypeError();
-    const headers = { ...baseHeaders, Authorization: `Bearer ${t}` };
+    const srv = await reportServer(method === "POST");
+    if (!srv) { if (method === "POST") $("reportMsg").textContent = RETRY; return; }
+    const headers = { ...srv.headers, Authorization: `Bearer ${t}` };   // 같은 로그인 토큰 (Render도 같은 Supabase로 확인)
     if (body) headers["Content-Type"] = "application/json";
-    const res = await fetch(base + path, { method, headers, cache: "no-store", body: body && JSON.stringify(body) });
+    const res = await fetch(srv.url + path, { method, headers, cache: "no-store", body: body && JSON.stringify(body) });
     const d = await res.json().catch(() => ({}));
     if (res.status === 401) return showGate("로그인이 만료됐어요. Pickit에서 다시 로그인해 주세요.");
     if (res.status === 403) return showGate("이 계정은 관리자 권한이 없어요.");
+    if (res.status === 503) { $("reportMsg").textContent = RETRY; return; }   // 보고서를 못 만드는 서버·Supabase 잠깐 오류
     if (!res.ok) throw new Error(d.error || `서버 오류 (${res.status})`);
     const wasRunning = report?.state === "running";
     showReport(d);
     if (d.state !== "running" && (wasRunning || method === "POST")) loadRuns();
   } catch (e) {
-    $("reportMsg").textContent = e instanceof TypeError ? "서버에 연결할 수 없어요" : "⚠️ " + e.message;
+    const remote = !!reportBase;
+    if (e instanceof TypeError) reportBase = null;   // 다음에 누르면 다시 깨움
+    $("reportMsg").textContent = e instanceof TypeError ? (remote ? RETRY : "서버에 연결할 수 없어요") : "⚠️ " + e.message;
     if (report?.state === "running") reportTimer = setTimeout(() => reportCall("/admin/report"), 5000);
   } finally {
     const busy = report?.state === "running";
