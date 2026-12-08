@@ -5,6 +5,9 @@ Supabase·검색 엔진은 가짜로 바꾼다.
 실행: python -m unittest discover -s tests -v
 """
 
+import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # noqa: E401,E702  tests/ (안전장치 찾기)
+import _no_external  # noqa: E402,F401  실제 Gemini·Claude·Supabase 호출 차단: 다른 import보다 먼저
+
 import json
 import os
 import shutil
@@ -68,7 +71,8 @@ class TimeFormatTest(RecentBase):
         """새 검색(perform_search)이 저장하는 searched_at은 시간대 붙은 KST."""
         path = self.cache / "x.json"
         with mock.patch.object(server, "run_search", return_value={"products": list(PRODUCTS)}), \
-             mock.patch.object(server, "verify_links", return_value=[]):
+             mock.patch.object(server, "verify_links", return_value=[]), \
+             mock.patch.object(server, "retry_links", return_value=None):   # 링크 없는 상품 → 재검색이 실제 Gemini를 부르지 않게
             server.perform_search("무선 마우스", "", path, "gemini")
         saved = json.loads(path.read_text(encoding="utf-8"))
         self.assertTrue(saved["searched_at"].endswith("+09:00"), saved["searched_at"])

@@ -33,6 +33,13 @@ def put(key: str, data: dict) -> None:
                      extra={"Prefer": "resolution=merge-duplicates,return=minimal"})
 
 
+def insert_missing(rows: list[dict]) -> None:
+    """여러 줄을 한 번에 넣되 이미 있는 key는 건너뜀 (덮어쓰지 않음). 여러 번·여러 워커가 불러도 안전."""
+    if rows:
+        members._request("POST", TABLE, {"on_conflict": "key"}, body=rows,
+                         extra={"Prefer": "resolution=ignore-duplicates,return=minimal"})
+
+
 def get(key: str) -> dict | None:
     """저장된 결과 JSON (recent_at은 표의 값으로). 없으면 None."""
     _, raw = members._request("GET", TABLE, {"select": "result,recent_at", "key": f"eq.{key}", "limit": "1"})

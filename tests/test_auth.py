@@ -4,6 +4,9 @@ Supabase(토큰 확인·등급·사용 기록)와 Gemini·Claude는 부르지 �
 실행: python -m unittest discover -s tests -v
 """
 
+import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # noqa: E401,E702  tests/ (안전장치 찾기)
+import _no_external  # noqa: E402,F401  실제 Gemini·Claude·Supabase 호출 차단: 다른 import보다 먼저
+
 import os
 import sys
 import tempfile

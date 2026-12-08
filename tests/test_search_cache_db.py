@@ -8,6 +8,9 @@ DB는 가짜(메모리), Supabase·검색 엔진도 가짜. 사용자 이메일�
 실행: python -m unittest discover -s tests -v
 """
 
+import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # noqa: E401,E702  tests/ (안전장치 찾기)
+import _no_external  # noqa: E402,F401  실제 Gemini·Claude·Supabase 호출 차단: 다른 import보다 먼저
+
 import json
 import os
 import shutil
@@ -50,6 +53,10 @@ class FakeDB:
         if key in self.rows:
             self.rows[key]["recent_at"] = recent_at
 
+    def insert_missing(self, rows):
+        for r in rows:
+            self.rows.setdefault(r["key"], json.loads(json.dumps(r)))   # 이미 있으면 건너뜀
+
     def recent(self, limit=30):
         rows = [r for r in self.rows.values() if r["product_count"] > 0 or r["condition"]]
         rows.sort(key=lambda r: server.parse_time(r["recent_at"]).timestamp(), reverse=True)
@@ -75,6 +82,7 @@ class Base(unittest.TestCase):
                   mock.patch.object(cache_db, "get", side_effect=self.db.get),
                   mock.patch.object(cache_db, "touch", side_effect=self.db.touch),
                   mock.patch.object(cache_db, "recent", side_effect=self.db.recent),
+                  mock.patch.object(cache_db, "insert_missing", side_effect=self.db.insert_missing),
                   mock.patch.object(server, "run_search", side_effect=fake_run_search),
                   mock.patch.object(server, "verify_links", return_value=[]),
                   mock.patch.object(server, "retry_links", return_value=None),   # 실제 Gemini를 부르지 않게
@@ -154,6 +162,54 @@ class SurvivesRestartTest(Base):
         self.assertTrue(server.cache_path("커피포트").exists())
 
 
+DEMO_COUNT = sum(1 for f in (ROOT / "demo").glob("*.json") if f.name != "index.json")
+
+
+class DemoSeedTest(Base):
+    """search_cache가 비어 있어도 demo/ 결과가 최근 검색에 나옴. 한 번만, 이미 있는 줄은 덮어쓰지 않음."""
+
+    def test_empty_db_gets_demo(self):
+        self.assertEqual(DEMO_COUNT, 7)
+        self.assertEqual(server.seed_db_from_demo(), 7)
+        items = self.client.get("/history").get_json()
+        self.assertEqual(len(items), 7)
+        self.assertTrue(all(m["searched_at"].endswith("+09:00") for m in items))
+        self.assertEqual(self.client.get(f"/history/{items[0]['file']}").status_code, 200)
+
+    def test_twice_is_same(self):
+        server.seed_db_from_demo()
+        before = json.dumps(self.db.rows, sort_keys=True)
+        server.seed_db_from_demo()
+        self.assertEqual(json.dumps(self.db.rows, sort_keys=True), before)
+
+    def test_existing_row_not_overwritten(self):
+        """demo와 같은 검색어를 다시 검색해서 생긴 최신 기록은 그대로."""
+        key = server.cache_path("맥북").stem
+        server.seed_db_from_demo()
+        self.db.rows[key]["recent_at"] = "2026-12-08T10:00:00+09:00"
+        server.seed_db_from_demo()
+        self.assertEqual(self.db.rows[key]["recent_at"], "2026-12-08T10:00:00+09:00")
+        self.assertEqual(self.history_queries()[0], "맥북")
+
+    def test_new_search_comes_first(self):
+        server.seed_db_from_demo()
+        self.search("27인치 모니터")
+        self.assertEqual(self.history_queries()[0], "27인치 모니터")
+
+    def test_db_failure_is_quiet(self):
+        with mock.patch.object(cache_db, "insert_missing", side_effect=members.MemberError("Supabase search_cache 404", 404)):
+            self.assertEqual(server.seed_db_from_demo(), 0)
+
+    def test_start_only_when_db_on(self):
+        with mock.patch.object(server.threading, "Thread") as th:
+            with mock.patch.object(server, "SEARCH_CACHE_DB", False):
+                self.assertFalse(server.start_demo_seed())
+            th.assert_not_called()
+            self.assertTrue(server.start_demo_seed())
+            th.assert_called_once()
+            self.assertIs(th.call_args.kwargs["target"], server.seed_db_from_demo)
+
+
 class NoUserInfoTest(Base):
     def test_row_has_no_user_fields(self):
         self.search("에어팟")
@@ -204,6 +260,18 @@ class RequestShapeTest(unittest.TestCase):
         self.assertIn("merge-duplicates", extra["Prefer"])
         self.assertEqual(body["recent_at"], "2026-12-08T10:00:00+09:00")
         self.assertEqual(body["product_count"], 1)
+
+    def test_insert_missing_one_request_ignore_duplicates(self):
+        rows = server.demo_rows()
+        cache_db.insert_missing(rows)
+        self.assertEqual(len(self.calls), 1)
+        method, path, params, body, extra = self.calls[0]
+        self.assertEqual((method, path, params), ("POST", "search_cache", {"on_conflict": "key"}))
+        self.assertIn("ignore-duplicates", extra["Prefer"])
+        self.assertEqual(len(body), 7)
+        for r in body:
+            self.assertEqual(set(r), {"key", "query", "condition", "result", "product_count", "searched_at", "recent_at"})
+            self.assertEqual(r["recent_at"], r["searched_at"])
 
     def test_get_and_recent(self):
         self.reply = [{"result": {"query": "q", "products": []}, "recent_at": "2026-12-08T01:00:00+00:00"}]

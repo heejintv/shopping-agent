@@ -154,6 +154,44 @@ def seed_cache_from_demo() -> int:
 if ON_RENDER or os.environ.get("SEED_DEMO") == "1":
     seed_cache_from_demo()
 
+
+def demo_rows() -> list[dict]:
+    """demo/의 검색 결과 → search_cache 줄 (searched_at은 KST, recent_at도 그 시각이라 새 검색보다 뒤에 나옴)."""
+    rows = []
+    for f in sorted((BASE_DIR / "demo").glob("*.json")):
+        if f.name == "index.json" or not re.fullmatch(r"[0-9a-f]{32}", f.stem):
+            continue
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict) or not data.get("query") or not isinstance(data.get("products"), list):
+            continue
+        data["searched_at"] = kst_text(data.get("searched_at"), KST)
+        if data["searched_at"]:
+            data.pop("recent_at", None)
+            rows.append(cache_db.row_of(f.stem, data))
+    return rows
+
+
+def seed_db_from_demo() -> int:
+    """search_cache가 비어 있어도 최근 검색이 텅 비지 않게 demo 결과를 넣음. 이미 있는 줄은 건너뜀 (요청 1번)."""
+    rows = demo_rows()
+    try:
+        cache_db.insert_missing(rows)
+    except members.MemberError as e:   # 표가 아직 없음(마이그레이션 전)·연결 실패: 파일 캐시로 계속 동작
+        app.logger.warning("search_cache demo seed failed: %s", e)
+        return 0
+    return len(rows)
+
+
+def start_demo_seed() -> bool:
+    """Render(DB 캐시 켜짐)에서 서버가 켜질 때 한 번. 시작을 늦추지 않게 뒤에서 실행."""
+    if not SEARCH_CACHE_DB:
+        return False
+    threading.Thread(target=seed_db_from_demo, name="demo-seed", daemon=True).start()
+    return True
+
 links.RESULT_HOOK = stats.record_link   # 링크 확인 결과를 사이트별로 /stats에 기록
 
 
@@ -272,6 +310,7 @@ def build_schema(with_condition: bool) -> dict:
     return schema
 
 app = Flask(__name__)
+start_demo_seed()   # demo 결과를 search_cache에 (없는 것만, app.logger를 쓰므로 app을 만든 뒤)
 if not app.debug:
     import logging
     app.logger.setLevel(logging.INFO)   # 단계별 시간 같은 info 로그도 남김 (gunicorn·Render 로그)

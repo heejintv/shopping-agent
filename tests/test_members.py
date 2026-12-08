@@ -1,5 +1,8 @@
 """members.py: Supabase REST 요청 모양과 개수 읽기 (네트워크는 가짜)."""
 
+import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # noqa: E401,E702  tests/ (안전장치 찾기)
+import _no_external  # noqa: E402,F401  실제 Gemini·Claude·Supabase 호출 차단: 다른 import보다 먼저
+
 import sys
 import unittest
 from pathlib import Path

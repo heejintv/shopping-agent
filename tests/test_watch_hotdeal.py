@@ -5,6 +5,9 @@
 - RSS가 막히면(403) 이유를 남기고 코드 1
 """
 
+import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # noqa: E401,E702  tests/ (안전장치 찾기)
+import _no_external  # noqa: E402,F401  실제 Gemini·Claude·Supabase 호출 차단: 다른 import보다 먼저
+
 import contextlib
 import io
 import json

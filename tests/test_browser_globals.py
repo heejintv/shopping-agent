@@ -5,6 +5,9 @@ node 테스트는 require()(module.exports)로 불러서 통과해도, 브라우
 또 GitHub Pages가 JS를 10분 캐시하므로 <script src="intent.js?v=내용 해시">가 파일 내용과 맞는지 본다.
 """
 
+import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # noqa: E401,E702  tests/ (안전장치 찾기)
+import _no_external  # noqa: E402,F401  실제 Gemini·Claude·Supabase 호출 차단: 다른 import보다 먼저
+
 import json
 import re
 import shutil
