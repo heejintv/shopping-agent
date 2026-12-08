@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta name="pickit-build" content="e7341a5769aa">
+<meta name="pickit-build" content="37e200821a9a">
 <script>
 // 새 배포 확인: GitHub Pages는 index.html도 10분 캐시함 → 작은 version.json을 캐시 없이 받아 이 페이지의 빌드 번호와 비교.
 // 다르면 index.html을 새로 받아(cache: "reload"로 브라우저 캐시도 갈아 끼움) 한 번만 새로고침. 빌드 번호는 tools/asset_version.py가 넣음
@@ -458,6 +458,7 @@
   #chatBox { transition: transform .3s ease; }
   @media (max-width: 520px) {  /* 휴대폰: 화면 아래쪽 전체를 채팅창으로 */
     #chatBox.peek { transform: translateY(calc(100% - 56px)); }  /* 강조하는 동안 머리글만 남기고 내림 */
+    #chatBox.half { height: 50vh; height: 50dvh; }   /* ⚡ 찜 승인을 기다리는 동안: 위쪽 절반에 그 상품 */
     #chatBox { right: 0; left: 0; bottom: 0; width: 100%; max-width: none; height: 85vh; height: 85dvh; border-radius: 16px 16px 0 0; }
     #chatBox.open + #chatFab, #chatBox.open ~ #chatFab { display: none; }
   }
@@ -562,6 +563,13 @@
   .pick.wish-flash { animation: wishFlash 1.2s ease-out; }
   #tbody tr.wish-flash { animation: wishTint 1.2s ease-out; }
   @media (prefers-reduced-motion: reduce) { #wishCount.bump, .heart.pop, .pick.wish-flash, #tbody tr.wish-flash { animation: none; } }
+  /* ⚡ 찜 승인 카드: 그 상품 테두리가 2~3번 은은하게 반짝 (wish-pending) → 저장되면 "찜했어요 ♥"와 잠깐 테두리 (wish-saved) */
+  @keyframes wishGlow { 50% { box-shadow: 0 0 0 2px var(--accent), 0 0 14px 3px var(--ai-near); } }
+  .pick.wish-pending, #tbody tr.wish-pending, .pick.wish-saved, #tbody tr.wish-saved { position: relative; z-index: 2;
+    box-shadow: 0 0 0 2px var(--accent); }
+  .pick.wish-pending, #tbody tr.wish-pending { animation: wishGlow 1s ease-in-out 3; }
+  :is(.pick, td.model):has(> .wish-done) > .ai-badge:not(.wish-done) { display: none; }   /* AI 추천 배지와 겹치지 않게 */
+  @media (prefers-reduced-motion: reduce) { .pick.wish-pending, #tbody tr.wish-pending { animation: none; } }
 
   /* 찜 목록·비교 시트 */
   .sheet-bg { position: fixed; inset: 0; z-index: 30; display: none; background: rgba(15,20,30,.42); }
@@ -2337,10 +2345,73 @@ function splitName(label) {
   return { name, spec: spec.join(" · ") };
 }
 
+// wishfocus:start (tests/test_wish_focus.py가 node로 실행)
+// ⚡ 찜 승인 카드가 뜨는 순간 그 상품(카드, 없으면 비교표 줄)을 화면 안으로 + 은은한 반짝임 → 저장되면 잠깐 더 → 원래대로
+// (11/23 ⚡ 교체 때 빠진 highlightProduct 스크롤을 승인 카드에 맞게 되살림. AI 추천 배지는 건드리지 않음)
+let wishFocus = null;
+const reduceMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+function wishTargetEl(key) {
+  const pid = (shownResult?.products || []).findIndex(x => wishKey(x) === key);
+  if (pid < 0) return null;
+  const visible = el => el && el.offsetParent !== null;
+  return [...document.querySelectorAll(`.pick[data-pid="${pid}"]`)].find(visible)
+      || [...document.querySelectorAll(`#tbody tr[data-pid="${pid}"]`)].find(visible) || null;
+}
+// 화면 안 빈 칸(휴대폰: 절반으로 줄인 채팅창 위) 가운데로. 칸보다 크면 위쪽부터. 이미 보이면 그대로
+function showInFreeArea(el) {
+  const chat = $("chatBox");
+  const mobile = chat.classList.contains("open") && matchMedia("(max-width: 520px)").matches;
+  if (mobile) chat.classList.add("half");
+  const limit = mobile ? chat.getBoundingClientRect().top : innerHeight;
+  const r = el.getBoundingClientRect();
+  if (r.top >= 8 && r.bottom <= limit - 8) return;
+  scrollBy({ top: r.top - Math.max(8, (limit - r.height) / 2), behavior: reduceMotion() ? "auto" : "smooth" });
+}
+function holdWishTarget(key) {
+  releaseWishTarget();
+  const el = wishTargetEl(key);
+  if (!el) return null;
+  showInFreeArea(el);
+  el.classList.add("wish-pending");
+  wishFocus = { el, key, timer: null, badge: null };
+  return el;
+}
+function celebrateWish(key) {
+  const f = wishFocus;
+  if (!f || f.key !== key) return false;
+  f.el.classList.remove("wish-pending");
+  f.el.classList.add("wish-saved");
+  const host = f.el.matches("tr") ? f.el.querySelector("td.model") : f.el;
+  if (host) {
+    const b = document.createElement("span");
+    b.className = "ai-badge wish-done";
+    b.setAttribute("role", "status");
+    b.textContent = "찜했어요 ♥";
+    host.prepend(b);
+    f.badge = b;
+  }
+  clearTimeout(f.timer);
+  f.timer = setTimeout(releaseWishTarget, 1600);
+  return true;
+}
+function releaseWishTarget() {
+  const f = wishFocus;
+  wishFocus = null;
+  if (!f) return;
+  clearTimeout(f.timer);
+  f.el.classList.remove("wish-pending", "wish-saved");
+  f.badge?.remove();
+  $("chatBox").classList.remove("half");
+}
+// wishfocus:end
+
 // 승인 카드: 상품명·가격·"내 찜 목록"에 저장 [저장/취소] → {approved} | {cancelled}
 async function approveCard(p) {
   const price = p.price != null ? fmtPrice(p.price, p.currency) : "가격 정보 없음";
+  holdWishTarget(p.key);   // 카드가 뜨는 순간 그 상품으로 스크롤 + 반짝임
   const r = await askUser({ question: `♥ “내 찜 목록”에 저장할까요?\n상품: ${p.name}\n가격: ${price}`, options: ["저장", "취소"] });
+  if (r.cancelled || r.answer !== "저장") releaseWishTarget();   // 취소: 강조만 조용히 풀기
+  else if (wishFocus) wishFocus.timer = setTimeout(releaseWishTarget, 15000);   // 저장 결과가 안 오면 15초 뒤 원래대로
   if (r.cancelled) return { cancelled: true };
   return { approved: r.answer === "저장" };
 }
@@ -2372,18 +2443,24 @@ async function runClientTool(pending, progress) {
     const p = pending.product || {};
     const data = () => ({ favorites: favoritesForServer() });
     if (isWished(p.key)) {   // 그사이 하트로 찜했어도 토글(해제)하지 않음
+      releaseWishTarget();
       return done({ ok: true, already: true, name: p.name, message: "이미 찜한 상품이에요" }, { summary: "이미 찜 (실행 0회)", data: data(), target: p.name,
         card: { state: "already", item: wishList.find(w => w.key === p.key) } });
     }
     const idx = products.findIndex(x => wishKey(x) === p.key);
     const item = idx >= 0 ? products[idx] : recentlyRemoved.find(w => w.key === p.key);
-    if (!item) return done({ error: "그 상품이 지금 화면에 없어요." }, { summary: "상품 없음", data: data() });
-    const r = await actWish(item, true);   // 하트 버튼과 같은 함수(toggleWish) → DB 저장 결과까지 기다림
+    if (!item) {
+      releaseWishTarget();
+      return done({ error: "그 상품이 지금 화면에 없어요." }, { summary: "상품 없음", data: data() });
+    }
+    const r = await actWish(item, true);   // 하트 버튼과 같은 함수(toggleWish) → DB 저장 결과까지 기다림 (찜 개수도 바로)
     if (!r.ok) {
+      releaseWishTarget();
       return done({ error: `찜하지 못했어요: ${r.reason}` }, { summary: `저장 실패 (${r.reason})`, data: data(), target: p.name,
         card: { state: "fail", item, reason: r.reason } });
     }
     const seen = pulseWish(p.key);   // 결과 목록: 하트 튀기 + 테두리 강조 (스크롤 안 함)
+    celebrateWish(p.key);            // 승인 때 강조한 상품: "찜했어요 ♥" 1~2초 → 원래대로
     return done({ ok: true, name: p.name, before, after: wishList.length }, {
       summary: `찜 ${before}→${wishList.length}`, data: data(), target: p.name,
       message: `♥ ${jo(q(p.name), "을/를")} 찜했어요.`,
