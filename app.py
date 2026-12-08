@@ -257,6 +257,8 @@ PROMPT = """상품 "{q}"의 한국 쇼핑몰(다나와·네이버쇼핑·쿠팡 
   G마켓(item.gmarket.co.kr/Item?goodscode=...), 네이버쇼핑(smartstore.naver.com/.../products/... 또는 search.shopping.naver.com/catalog/...),
   다나와 상품 상세(prod.danawa.com/info/?pcode=...). 한 곳에서 못 찾으면 다른 쇼핑몰에서 찾아.
   웹페이지 읽기로 실제로 열어서 확인한 주소만 쓰고, 추측해서 만들지 마. 확인 못 하면 null.
+- 상품 페이지를 열지 못해도 상품을 빼지 마. 가격비교·쇼핑 검색 결과에 보이는 가격·정보로 채우고, 열지 못한 링크만 null.
+  "페이지를 열지 못했다"·"검증하지 못했다" 같은 말은 notes에 쓰지 마.
 - 확인 못 한 값은 null(목록은 빈 배열). 지어내지 마.
 - value_pick(가성비)·quality_pick(품질): products의 model 이름 그대로 + 이유 한 줄. 근거 없으면 null.
 - 이유(reason, fit_reason)는 "~해요", "~예요"로 끝나는 문장으로 써. "~있음", "~함", "~다", "~입니다" 같은 끝맺음은 쓰지 마.
@@ -267,6 +269,7 @@ PROMPT = """상품 "{q}"의 한국 쇼핑몰(다나와·네이버쇼핑·쿠팡 
 CONDITION_PROMPT = """
 사용자 조건: "{c}"
 - 조건에 맞는 모델을 우선 찾아. 각 상품마다 fit(조건 적합도: "높음"/"보통"/"낮음")과 fit_reason(이유 한 줄).
+- 가격 조건(예: 10만원 이하)은 검색 결과에 보이는 가격으로 판단해. 상품 페이지를 직접 열지 못한 것은 상품을 뺄 이유가 아니야.
 - 조건에 맞는 상품이 하나도 없으면 지어내지 말고 products는 빈 배열, notes는 "조건에 맞는 상품을 못 찾음".
 """
 
@@ -599,6 +602,10 @@ def few_links(products: list[dict]) -> bool:
     return bool(products) and sum(has_link(p) for p in products) * 2 < len(products)
 
 
+# 결과 0개일 때 사용자에게 보여 줄 문구 (AI가 쓴 "페이지를 열어 확인하지 못해서…" 같은 문구 대신)
+EMPTY_NOTE_COND = "조건에 맞는 상품을 못 찾았어요. 조건을 조금 넓혀 보세요"
+EMPTY_NOTE = "상품을 못 찾았어요. 검색어를 조금 바꿔 보세요"
+
 DEV_WORDS = re.compile(r"(?<![a-z])(?:null|none|undefined|nan|n/a|url|urls|json|true|false)(?![a-z])", re.I)   # 한글이 바로 붙어도 잡음 ("null이에요")
 NO_LINK_NOTE = "상품 링크를 찾지 못했어요"
 
@@ -670,7 +677,11 @@ def perform_search(q: str, c: str, path: Path, engine: str, step=None, job: Job 
     data["condition"] = c or None
     data["searched_at"] = now_kst()
     data["elapsed_sec"] = round(time.time() - started, 1)
-    save_cache(path, data)
+    if data.get("products"):
+        save_cache(path, data)
+    else:   # 0개: 캐시(DB·파일)에 저장하지 않음 → 최근 검색에 안 남고, 다시 검색하면 새로 찾음. 횟수도 차감 안 함(라우트)
+        data["notes"] = EMPTY_NOTE_COND if c else EMPTY_NOTE
+        data["empty"] = True
     data.pop("cost_usd", None)
     timings["finalize"] = (time.time() - t) * 1000
     return data
@@ -697,13 +708,18 @@ def save_cache(path: Path, data: dict) -> None:
 
 
 def read_cache(path: Path) -> dict | None:
-    """저장된 검색 결과. DB에서 읽고, DB가 실패하면 파일에서. 없거나 깨졌으면 None."""
+    """저장된 검색 결과. DB에서 읽고, DB가 실패하면 파일에서. 없거나 깨졌거나 상품 0개면 None
+    (예전에 저장된 0개 결과는 없는 것으로: 공유 링크 404, 다시 검색하면 새로 찾음)."""
+    data = None
     if SEARCH_CACHE_DB:
         try:
-            return cache_db.get(path.stem)
+            data = cache_db.get(path.stem)
         except members.MemberError as e:
             app.logger.warning("search_cache read failed (using file): %s", e)
-    return read_cache_file(path)
+            data = read_cache_file(path)
+    else:
+        data = read_cache_file(path)
+    return data if data and data.get("products") else None
 
 
 def read_cache_file(path: Path) -> dict | None:
@@ -870,7 +886,7 @@ def history():
             continue
         if not data.get("query") or not isinstance(data.get("products"), list):
             continue
-        if not data["products"] and not data.get("condition"):
+        if not data["products"]:   # 0개 결과는 조건이 있어도 목록에서 뺌
             continue
         searched = kst_text(data.get("searched_at"))
         recent = kst_text(data.get("recent_at")) or searched   # 저장된 결과로 다시 검색한 시각 (없으면 처음 검색 시각)
@@ -979,10 +995,11 @@ def search():
             record(ok=False)
             done("error", engine=engine, ticket=ticket, error_kind=claude_errors.error_kind(e))
             return jsonify(error="검색 중 오류가 났어요. 서버 로그를 확인하세요."), 502
-        data.update(cached=False, **quota_info(unlimited, "search", left))
+        empty = not data.get("products")   # 0개: 횟수 차감 안 함 (status "empty"는 count_today에 안 셈)
+        data.update(cached=False, **quota_info(unlimited, "search", left + 1 if empty and left is not None else left))
         log_steps(q, timings)
         record(steps=timings)
-        done("ok", engine=engine, ticket=ticket, tokens=data.get("tokens"))
+        done("empty" if empty else "ok", engine=engine, ticket=ticket, tokens=data.get("tokens"))
         return jsonify(data)
 
 
@@ -1056,10 +1073,11 @@ def search_stream():
                     left = ticket.remaining
                 engine = search_engine()
                 data = perform_search(q, c, path, engine, step, job, timings)
-                data.update(cached=False, **quota_info(unlimited, "search", left))
+                empty = not data.get("products")   # 0개: 횟수 차감 안 함
+                data.update(cached=False, **quota_info(unlimited, "search", left + 1 if empty and left is not None else left))
                 log_steps(q, timings)
                 record(steps=timings)
-                status = "ok"
+                status = "empty" if empty else "ok"
                 tokens = data.get("tokens")
                 job.emit("result", data)
         except Cancelled:

@@ -1419,7 +1419,7 @@ async function submitSearch() {
       data = await fetchDemo(q, c);
     }
     setStep({ step: "done" });
-    render(data);   // 결과 0개면 여기서 "검색 결과가 없어요." 오류
+    render(data);   // 결과 0개면 여기서 EmptyResult (안내 문구)
     return { ok: true, result: data };
   } catch (err) {
     if (err instanceof SearchCancelled || ctl.cancelled) {
@@ -1429,6 +1429,7 @@ async function submitSearch() {
       $("notice").style.display = "block";
       return { ok: false, error: "검색을 취소했어요." };
     }
+    if (err instanceof EmptyResult) { showError(err.message + " (검색 횟수는 차감되지 않았어요)"); return { ok: false, error: err.message }; }
     showError("검색 실패: " + err.message);
     return { ok: false, error: err.message };
   } finally {
@@ -1443,6 +1444,9 @@ async function submitSearch() {
 // fetch로 Server-Sent Events를 읽음 (EventSource는 ngrok 헤더를 못 붙여서). 스트림을 못 쓰면 기존 /search로
 
 class SearchCancelled extends Error {}
+class EmptyResult extends Error {}   // 상품 0개: 실패가 아니라 안내 (서버는 저장·횟수 차감을 하지 않음)
+const EMPTY_COND = "조건에 맞는 상품을 못 찾았어요. 조건을 조금 넓혀 보세요";
+const EMPTY_QUERY = "상품을 못 찾았어요. 검색어를 조금 바꿔 보세요";
 class StreamUnavailable extends Error {}
 let searchCtl = null;   // 진행 중인 검색 {abort, jobId, cancelled, mode}
 const STEP_ORDER = ["cache", "search", "links", "finalize", "done"];
@@ -1590,7 +1594,7 @@ function render(d) {
   chatReset(items.length ? d : null);
   shownResult = items.length ? d : null;   // ♡ 버튼이 가리키는 결과
   const cond = cleanCond(d.condition);   // 조건 없이 검색한 결과(예전 캐시 포함)는 ""
-  if (!items.length && !cond) throw new Error("검색 결과가 없어요.");
+  if (!items.length) throw new EmptyResult(d.empty && d.notes ? d.notes : cond ? EMPTY_COND : EMPTY_QUERY);
   const label = p => `${p.brand} ${p.model}`;
 
   $("rq").textContent = `“${d.query || $("q").value.trim()}” 비교 결과`;

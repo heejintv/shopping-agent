@@ -57,7 +57,8 @@ class ModeTestBase(unittest.TestCase):
                               side_effect=lambda uid, email, action, status, **kw: self.logs.append(
                                   {"action": action, "status": status, **kw})),
             mock.patch.object(server.chat, "answer", return_value={"answer": "추천: A M1", "pick_id": 0, "fallback": False}),
-            mock.patch.object(server, "perform_search", return_value={"query": "q", "products": [], "engine": "claude"}),
+            mock.patch.object(server, "perform_search",   # 상품 1개 (0개 결과는 횟수를 차감하지 않음)
+                              return_value={"query": "q", "products": [{"brand": "A", "model": "M1"}], "engine": "claude"}),
             mock.patch.object(server.stats, "record_request"),
             mock.patch.object(server, "DAILY_LIMIT", 5),
             mock.patch.dict(server.LIMITS, {"search": 5, "chat": 30}),

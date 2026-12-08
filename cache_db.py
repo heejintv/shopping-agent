@@ -59,10 +59,10 @@ def touch(key: str, recent_at: str) -> None:
 
 
 def recent(limit: int = LIST_LIMIT) -> list[dict]:
-    """최근 검색 목록 (결과 JSON 없이). 상품이 0개이고 조건도 없는 것은 뺌."""
+    """최근 검색 목록 (결과 JSON 없이). 상품 0개 결과는 조건이 있어도 뺌."""
     _, raw = members._request("GET", TABLE, {
         "select": "key,query,condition,searched_at,recent_at,product_count",
-        "or": "(product_count.gt.0,condition.not.is.null)",
+        "product_count": "gt.0",
         "order": "recent_at.desc",
         "limit": str(limit),
     })

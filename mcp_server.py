@@ -37,7 +37,7 @@ RENDER_MSG_MAX = 500
 RENDER_API = "https://api.render.com/v1"
 HTTP_TIMEOUT = 40   # Render 무료 서버는 깨어나는 데 30초쯤 걸림
 ACTIONS = ("search", "chat", "compare")
-STATUSES = ("ok", "cached", "limited", "cancelled", "timeout", "error")
+STATUSES = ("ok", "empty", "cached", "limited", "cancelled", "timeout", "error")   # empty: 결과 0개 (횟수 차감 없음)
 
 
 def load_env(path: Path) -> None:
