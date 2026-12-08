@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta name="pickit-build" content="499b64af7e57">
+<meta name="pickit-build" content="c78d8e4cc20a">
 <script>
 // 새 배포 확인: GitHub Pages는 index.html도 10분 캐시함 → 작은 version.json을 캐시 없이 받아 이 페이지의 빌드 번호와 비교.
 // 다르면 index.html을 새로 받아(cache: "reload"로 브라우저 캐시도 갈아 끼움) 한 번만 새로고침. 빌드 번호는 tools/asset_version.py가 넣음
@@ -765,26 +765,64 @@
     .sk-card::after, .sk-table::after { display: none; }
   }
 
-  /* 첫 접속 인트로: 파란 화면 가운데 로고·이름이 떠오르고 → 화면이 열리며 검색창 자리 잡기. 전체 1.5초 이내
+  /* 첫 접속 인트로 (약 3초): 어두운 화면에 빛이 모임 → 파란 그라데이션으로 밝아짐 → 상품 아이콘들이 쇼핑백으로 빨려 듦
+     → 로고가 체크와 함께 튀어 오르며 번쩍 → "Pickit 픽잇" 한 글자씩 + 한 줄 → 로고가 올라가며 줌인, 검색창 자리 잡기
      JS가 멈춰도 introOut 끝에서 visibility: hidden이라 화면을 막지 않음. 판단은 body 맨 앞 스크립트(shouldShowIntro) */
   #intro { display: none; }
-  html.intro-on #intro { display: flex; position: fixed; inset: 0; z-index: 1000; align-items: center; justify-content: center;
-    padding: 24px; box-sizing: border-box; cursor: pointer; color: #fff; text-align: center;
-    background: linear-gradient(135deg, #1d4ed8, #2563eb 45%, #60a5fa);
-    animation: introOut .45s ease-in 1s forwards; }
-  #intro .intro-in { max-width: 100%; animation: introRise .65s cubic-bezier(.2,.8,.2,1) both; }
-  #intro svg { width: 76px; height: 76px; filter: drop-shadow(0 8px 24px rgba(0,0,0,.18)); }
-  #intro .intro-name { display: flex; align-items: baseline; justify-content: center; gap: 8px; margin-top: 10px; }
-  #intro .intro-name b { font-size: 44px; font-weight: 800; letter-spacing: -.03em; line-height: 1.1; }
-  #intro .intro-name span { font-size: 18px; font-weight: 600; opacity: .85; }
+  html.intro-on #intro { display: block; position: fixed; inset: 0; z-index: 1000; overflow: hidden; cursor: pointer; color: #fff;
+    background: radial-gradient(circle at 50% 50%, rgba(29,78,216,.35), transparent 60%), #0e1117;
+    animation: introOut .5s ease-in 2.5s forwards; }
+  #intro .intro-stage { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    padding: 24px; box-sizing: border-box; text-align: center; }
+  #intro .intro-stage::before { content: ""; position: absolute; left: 50%; top: 50%; width: 60vmax; height: 60vmax;
+    margin: -30vmax 0 0 -30vmax; border-radius: 50%; background: radial-gradient(circle, rgba(96,165,250,.6), transparent 60%);
+    opacity: 0; transform: scale(2.2); animation: introGather .6s ease-in forwards; }
+  #intro .intro-light { position: absolute; inset: 0; background: linear-gradient(135deg, #1d4ed8, #2563eb 45%, #60a5fa);
+    clip-path: circle(0% at 50% 50%); animation: introLight .8s cubic-bezier(.6,0,.2,1) .45s forwards; }
+  #intro .intro-ico { position: absolute; left: 50%; top: 50%; width: 34px; height: 34px; margin: -17px 0 0 -17px; opacity: 0;
+    fill: none; stroke: #fff; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+    filter: drop-shadow(0 4px 10px rgba(0,0,0,.2)); animation: introFly .75s cubic-bezier(.55,0,.75,.3) var(--d) both; }
+  #intro .intro-in { position: relative; max-width: 100%; animation: introUp .5s ease-in 2.5s forwards; }
+  #intro .intro-logo { position: relative; width: 84px; height: 84px; margin: 0 auto;
+    animation: introPop .55s cubic-bezier(.3,1.6,.5,1) 1.15s both; }
+  #intro .intro-logo svg { position: relative; width: 100%; height: 100%; filter: drop-shadow(0 8px 24px rgba(0,0,0,.2)); }
+  #intro .intro-check { stroke-dasharray: 16; stroke-dashoffset: 16; animation: introDraw .3s ease-out 1.45s forwards; }
+  #intro .intro-halo { position: absolute; inset: -70%; border-radius: 50%; opacity: 0; transform: scale(.4);
+    background: radial-gradient(circle, rgba(255,255,255,.6), rgba(96,165,250,.28) 40%, transparent 70%);
+    animation: introHalo 1.2s ease-out 1.3s forwards; }
+  #intro .intro-shine { position: absolute; inset: 0; overflow: hidden; border-radius: 22%; pointer-events: none; }
+  #intro .intro-shine::after { content: ""; position: absolute; top: -20%; bottom: -20%; width: 40%; left: -60%; transform: skewX(-20deg);
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,.85), transparent); animation: introSweep .5s ease-in-out 1.55s forwards; }
+  #intro .intro-name { display: flex; align-items: baseline; justify-content: center; gap: 8px; margin-top: 14px; }
+  #intro .intro-name b { font-size: 44px; font-weight: 800; letter-spacing: -.03em; line-height: 1.1; white-space: nowrap; }
+  #intro .intro-name b span, #intro .intro-name > span { display: inline-block; opacity: 0;
+    animation: introChar .45s cubic-bezier(.2,.8,.2,1) calc(1.6s + var(--i) * .06s) both; }
+  #intro .intro-name > span { font-size: 18px; font-weight: 600; }
   #intro p { margin: 14px 0 0; font-size: 17px; font-weight: 600; word-break: keep-all; overflow-wrap: anywhere;
-    opacity: 0; animation: introFade .4s ease-out .4s forwards; }
-  @keyframes introRise { from { opacity: 0; transform: translateY(22px) scale(.9); } }
+    opacity: 0; animation: introFade .45s ease-out 2.05s forwards; }
+  #intro .intro-skip { position: absolute; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); z-index: 2;
+    font: inherit; font-size: 14px; font-weight: 600; color: #fff; cursor: pointer; padding: 8px 14px; border-radius: 99px;
+    background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.35); }
+  @keyframes introGather { 60% { opacity: 1; } to { opacity: .9; transform: scale(.15); } }
+  @keyframes introLight { to { clip-path: circle(75% at 50% 50%); } }
+  @keyframes introFly { 0% { opacity: 0; transform: translate(var(--x), var(--y)) rotate(var(--r)) scale(1.1); }
+    15%, 80% { opacity: 1; } 100% { opacity: 0; transform: translate(0, 0) rotate(0deg) scale(.2); } }
+  @keyframes introPop { from { opacity: 0; transform: scale(.3); } }
+  @keyframes introDraw { to { stroke-dashoffset: 0; } }
+  @keyframes introHalo { 30% { opacity: 1; transform: scale(1.15); } to { opacity: .55; transform: scale(1); } }
+  @keyframes introSweep { to { left: 120%; } }
+  @keyframes introChar { from { opacity: 0; transform: translateY(18px) scale(.8); filter: blur(4px); } to { opacity: 1; } }
   @keyframes introFade { to { opacity: .95; } }
-  @keyframes introOut { to { opacity: 0; transform: scale(1.08); visibility: hidden; } }
+  @keyframes introUp { to { opacity: 0; transform: translateY(-28vh) scale(.55); } }
+  @keyframes introOut { to { opacity: 0; transform: scale(1.12); visibility: hidden; } }
   @keyframes introSettle { from { opacity: 0; transform: translateY(16px) scale(.97); } }
-  html.intro-on #f { animation: introSettle .4s ease-out 1.05s both; }
-  @media (max-width: 520px) { #intro svg { width: 64px; height: 64px; } #intro .intro-name b { font-size: 36px; } #intro p { font-size: 15px; } }
+  html.intro-on #f { animation: introSettle .4s ease-out 2.6s both; }
+  @media (max-width: 520px) {
+    #intro .intro-logo { width: 70px; height: 70px; }
+    #intro .intro-name b { font-size: 36px; }
+    #intro p { font-size: 15px; }
+    #intro .intro-ico { width: 28px; height: 28px; margin: -14px 0 0 -14px; }
+  }
   @media (prefers-reduced-motion: reduce) { #intro { display: none !important; } html.intro-on #f { animation: none; } }
 </style>
 </head>
@@ -805,20 +843,31 @@ function shouldShowIntro(w) {
 // intro-decide:end
 if (shouldShowIntro(window)) document.documentElement.classList.add("intro-on");
 </script>
-<div id="intro" aria-hidden="true">
-  <div class="intro-in">
-    <svg viewBox="0 0 32 32">
-      <path d="M11 11V9a5 5 0 0 1 10 0v2" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/>
-      <path d="M6 11h20l-1.4 15.3A3 3 0 0 1 21.6 29H10.4a3 3 0 0 1-3-2.7z" fill="#fff"/>
-      <path d="M11.4 19.6l3.3 3.3 6-6.5" fill="none" stroke="#2563eb" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
-    </svg>
-    <div class="intro-name"><b>Pickit</b><span>픽잇</span></div>
-    <p>고민은 짧게, 선택은 정확하게</p>
+<div id="intro">
+  <div class="intro-stage" aria-hidden="true">
+    <div class="intro-light"></div>
+    <svg class="intro-ico" viewBox="0 0 24 24" style="--x:-62vw;--y:-38vh;--r:-40deg;--d:.35s"><path d="M8 3 3 6l2 4 3-1v12h8V9l3 1 2-4-5-3a4 4 0 0 1-8 0z"/></svg>
+    <svg class="intro-ico" viewBox="0 0 24 24" style="--x:58vw;--y:-42vh;--r:35deg;--d:.45s"><path d="M4 15v-3a8 8 0 0 1 16 0v3"/><path d="M4 15h3v5H4zM17 15h3v5h-3z"/></svg>
+    <svg class="intro-ico" viewBox="0 0 24 24" style="--x:-60vw;--y:34vh;--r:30deg;--d:.55s"><path d="M5 9h11v5a5 5 0 0 1-5 5h-1a5 5 0 0 1-5-5zM16 11h2a2 2 0 0 1 0 4h-2M9 3v3M12 3v3"/></svg>
+    <svg class="intro-ico" viewBox="0 0 24 24" style="--x:62vw;--y:36vh;--r:-30deg;--d:.4s"><path d="M4 11h16v9H4zM3 7h18v4H3zM12 7v13M12 7C10 3 6 4 7 7M12 7c2-4 6-3 5 0"/></svg>
+    <svg class="intro-ico" viewBox="0 0 24 24" style="--x:0vw;--y:-55vh;--r:20deg;--d:.5s"><path d="M12 20s-7-4.5-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.5-7 10-7 10z"/></svg>
+    <svg class="intro-ico" viewBox="0 0 24 24" style="--x:0vw;--y:55vh;--r:-20deg;--d:.6s"><path d="M3 12V4h8l9 9-8 8zM7.5 7.5h.01"/></svg>
+    <div class="intro-in">
+      <div class="intro-logo"><span class="intro-halo"></span>
+        <svg viewBox="0 0 32 32">
+          <path d="M11 11V9a5 5 0 0 1 10 0v2" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/>
+          <path d="M6 11h20l-1.4 15.3A3 3 0 0 1 21.6 29H10.4a3 3 0 0 1-3-2.7z" fill="#fff"/>
+          <path class="intro-check" d="M11.4 19.6l3.3 3.3 6-6.5" fill="none" stroke="#2563eb" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg><span class="intro-shine"></span></div>
+      <div class="intro-name"><b><span style="--i:0">P</span><span style="--i:1">i</span><span style="--i:2">c</span><span style="--i:3">k</span><span style="--i:4">i</span><span style="--i:5">t</span></b><span style="--i:7">픽잇</span></div>
+      <p>고민은 짧게, 선택은 정확하게</p>
+    </div>
   </div>
+  <button type="button" class="intro-skip">건너뛰기</button>
 </div>
 <script>
 // intro-end:start (tests/test_intro.py가 node로 실행)
-// 1.5초 뒤 또는 아무 곳이나 누르거나 키를 누르면 바로 정리. 다른 스크립트(서버 연결·로그인 확인)는 기다리지 않음
+// 3초 뒤 또는 아무 곳이나(건너뛰기 버튼 포함) 누르거나 키를 누르면 바로 정리. 다른 스크립트(서버 연결·로그인 확인)는 기다리지 않음
 function endIntroSetup() {
   const el = document.getElementById("intro");
   if (!el) return;
@@ -831,7 +880,7 @@ function endIntroSetup() {
     removeEventListener("pointerdown", end, true);
     removeEventListener("keydown", end, true);
   };
-  t = setTimeout(end, 1500);
+  t = setTimeout(end, 3000);
   addEventListener("pointerdown", end, true);
   addEventListener("keydown", end, true);
 }

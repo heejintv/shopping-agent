@@ -2,7 +2,7 @@
 
 - 처음 한 번만(sessionStorage "pickit:intro"), sessionStorage가 안 되면 건너뜀
 - 움직임 줄이기·공유 링크(?q=…)·자동 검사(navigator.webdriver, bot/crawler/headless UA)는 인트로 없음
-- 전체 1.5초 이내, 화면 어디든 누르거나 키를 누르면 바로 건너뜀
+- 전체 3초 안팎(오버레이·검색창 3초 이내), 오른쪽 아래 "건너뛰기" + 화면 어디든 누르거나 키를 누르면 바로 건너뜀
 - JS가 멈춰도 CSS 애니메이션 끝에서 오버레이가 visibility:hidden (화면을 막지 않음)
 - 인트로는 다른 스크립트를 기다리게 하지 않음 (서버 연결·로그인 확인은 그대로)
 index.html의 intro 구간을 node에서 가짜 window·DOM으로 실제 실행해 확인.
@@ -96,7 +96,7 @@ class EndTest(unittest.TestCase):
         p = subprocess.run([NODE, "-e", END, code], capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
         r = json.loads(p.stdout)
-        self.assertEqual(r["timer"], [1500])                        # 1.5초 뒤 정리
+        self.assertEqual(r["timer"], [3000])                        # 3초 뒤 정리
         self.assertEqual(r["events"], ["keydown", "pointerdown"])
         self.assertTrue(all(r["capture"]))
         self.assertEqual(r["afterKey"], {"on": False, "removed": True, "events": []})   # 키 한 번에 바로 건너뜀
@@ -106,21 +106,28 @@ class MarkupTest(unittest.TestCase):
     def test_placement(self):
         body = HTML[HTML.index("<body>"):]
         self.assertLess(body.index('id="intro"'), body.index("<main>"))
-        self.assertIn('id="intro" aria-hidden="true"', HTML)
+        self.assertIn('<div class="intro-stage" aria-hidden="true">', HTML)   # 장식은 화면 읽기 프로그램에서 숨김
         intro = HTML[HTML.index('<div id="intro"'):HTML.index("<main>")]
-        for text in ("Pickit", "픽잇", "고민은 짧게, 선택은 정확하게"):
+        for text in ("픽잇", "고민은 짧게, 선택은 정확하게"):   # "Pickit"은 한 글자씩 (아래에서 확인)
             self.assertIn(text, intro)
         self.assertNotIn("await", intro)                          # 다른 스크립트를 기다리게 하지 않음
         self.assertNotIn("fetch(", intro)
+        self.assertNotIn("<img", intro)                            # 외부 이미지·라이브러리 없이 SVG + CSS
+        self.assertNotRegex(intro, r"(src|href)=")
+        self.assertIn('class="intro-skip">건너뛰기</button>', intro)
+        self.assertGreaterEqual(intro.count('class="intro-ico"'), 5)   # 옷·이어폰·컵·선물상자·하트…
+        self.assertIn('class="intro-check"', intro)
+        self.assertIn('class="intro-shine"', intro)
+        self.assertEqual(re.findall(r'<span style="--i:\d">(.)</span>', intro), list("Pickit"))   # 한 글자씩
 
     def test_css_timing_and_safety(self):
         self.assertIn("#intro { display: none; }", CSS)
         out = re.search(r"animation: introOut ([\d.]+)s [a-z-]+ ([\d.]+)s forwards", CSS)
         self.assertIsNotNone(out)
-        self.assertLessEqual(float(out.group(1)) + float(out.group(2)), 1.5)       # 전체 1.5초 이내
+        self.assertLessEqual(float(out.group(1)) + float(out.group(2)), 3.0)       # 전체 3초 이내
         settle = re.search(r"html\.intro-on #f \{ animation: introSettle ([\d.]+)s [a-z-]+ ([\d.]+)s both; \}", CSS)
         self.assertIsNotNone(settle)
-        self.assertLessEqual(float(settle.group(1)) + float(settle.group(2)), 1.5)
+        self.assertLessEqual(float(settle.group(1)) + float(settle.group(2)), 3.0)
         kf = CSS[CSS.index("@keyframes introOut"):CSS.index("@keyframes introOut") + 160]
         self.assertIn("visibility: hidden", kf)                    # JS가 멈춰도 화면을 막지 않음
         self.assertRegex(CSS, r"@media \(prefers-reduced-motion: reduce\) \{ #intro \{ display: none !important; \}")
