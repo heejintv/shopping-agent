@@ -255,16 +255,6 @@
       <pre id="geminiPreview" class="check-detail" hidden style="white-space:pre-wrap;word-break:break-all;margin:6px 0 0"></pre>
     </section>
 
-    <section class="panel" id="shopPanel">
-      <div class="panel-head"><h2>쇼핑몰 접속 확인</h2><span class="na">다나와 상품 페이지 하나를 서버가 직접 / Apps Script 중계로 열어 본 결과</span></div>
-      <div class="check-row">
-        <button type="button" class="ghost" id="shopCheck">쇼핑몰 접속 확인</button>
-        <span id="shopDetail" class="check-detail" aria-live="polite"></span>
-      </div>
-      <div id="shopDirect" class="check-detail" hidden></div>
-      <div id="shopProxy" class="check-detail" hidden></div>
-    </section>
-
     <section class="panel" id="reportPanel">
       <div class="panel-head"><h2>일일 운영 보고서</h2><span class="na">한국 시간 하루 집계 · AI 초안은 승인 전에 확인하세요</span></div>
       <div class="check-row">
@@ -579,44 +569,6 @@ async function geminiCheck() {
   }
 }
 $("geminiCheck").addEventListener("click", geminiCheck);
-
-// ---------- 쇼핑몰 접속 확인 (/admin/shop-check: 직접·중계 각각 결과와 별점 읽기 성공 여부만) ----------
-const SHOP_RESULT = { ok: "열림 (HTTP 200)", timeout: "시간 초과", not_html: "HTML이 아님", proxy_off: "중계 설정 없음",
-  proxy_unauthorized: "중계 비밀값이 맞지 않음", proxy_not_updated: "Apps Script가 예전 버전 (새 버전으로 배포 필요)",
-  proxy_denied: "허용하지 않은 주소", proxy_error: "중계 응답 오류", error: "연결 오류", internal: "내부 주소" };
-const shopText = r => SHOP_RESULT[r] || (/^http_\d+$/.test(r) ? `HTTP ${r.slice(5)}` : r);
-function showShop(id, label, x) {
-  const el = $(id);
-  el.hidden = false;
-  el.textContent = `${x.result === "ok" ? "✅" : "❌"} ${label}: ${shopText(x.result)} · 별점 읽기 ${x.rating_ok ? "성공" : "실패"} · ${fmtMs(x.ms)}`;
-}
-async function shopCheck() {
-  const btn = $("shopCheck");
-  btn.disabled = true;
-  btn.textContent = "확인 중…";
-  $("shopDirect").hidden = $("shopProxy").hidden = true;
-  $("shopDetail").textContent = "";
-  try {
-    const t = await token();
-    if (!t) return showGate("관리자 계정으로 Pickit에 로그인한 뒤 다시 열어 주세요.");
-    if (base === null && !(await connect())) { $("shopDetail").textContent = "검색 서버에 연결할 수 없어요"; return; }
-    const res = await fetch(`${base}/admin/shop-check`, {
-      headers: { ...baseHeaders, Authorization: `Bearer ${t}` }, cache: "no-store" });
-    const d = await res.json().catch(() => ({}));
-    if (res.status === 401) return showGate("로그인이 만료됐어요. Pickit에서 다시 로그인해 주세요.");
-    if (res.status === 403) return showGate("이 계정은 관리자 권한이 없어요.");
-    if (!res.ok) { $("shopDetail").textContent = d.error || `서버 오류 (${res.status})`; return; }
-    showShop("shopDirect", "서버 직접", d.direct);
-    showShop("shopProxy", "Apps Script 중계", d.proxy);
-    $("shopDetail").textContent = `검색 중 중계 사용: ${d.proxy_in_search ? "켜짐" : "꺼짐 (LINK_PROXY=1이면 켜짐)"} · 확인 시각 ${nowText()}`;
-  } catch (e) {
-    $("shopDetail").textContent = e instanceof TypeError ? "서버에 연결할 수 없어요" : "확인하지 못했어요";
-  } finally {
-    btn.disabled = false;
-    btn.textContent = "쇼핑몰 접속 확인";
-  }
-}
-$("shopCheck").addEventListener("click", shopCheck);
 
 // ---------- 일일 운영 보고서 (/admin/report: 뒤에서 만들고 상태를 물어봄) ----------
 let report = null, reportTimer = null;

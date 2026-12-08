@@ -250,10 +250,42 @@ class AdminShopCheckTest(ProxyBase):
         self.assertEqual(d["proxy"]["result"], "proxy_off")
         self.assertFalse(d["proxy_in_search"])
 
-    def test_admin_page_button(self):
-        self.assertIn('id="shopCheck"', ADMIN)
-        self.assertIn("/admin/shop-check", ADMIN)
-        self.assertIn("쇼핑몰 접속 확인", ADMIN)
+    def test_admin_page_has_no_button(self):
+        """발표 때 실패 표시가 보이지 않게 관리자 화면에서는 뺌 (서버 /admin/shop-check는 시험용으로 남김)."""
+        self.assertNotIn('id="shopCheck"', ADMIN)
+        self.assertNotIn("/admin/shop-check", ADMIN)
+        self.assertNotIn("쇼핑몰 접속 확인", ADMIN)
+
+
+class ProbeTest(ProxyBase):
+    def test_probe_rows_and_log(self):
+        self.direct.return_value = ('<html><title>G마켓</title><script>var d = {"avgStar": "4.6"};</script></html>', "ok")
+        with mock.patch.dict(os.environ, PROXY_ENV), self.assertLogs("pickit.links", "WARNING") as logs:
+            rows = links.probe_sites({"gmarket": "https://item.gmarket.co.kr/Item?goodscode=1"})
+        (row,) = rows
+        self.assertEqual(row["direct"]["result"], "ok")
+        self.assertIsNone(row["direct"]["rating"])                 # JSON-LD 없음
+        self.assertEqual(row["direct"]["hint"], "avgStar=4.6")     # 페이지 안 평점 값은 있음
+        self.assertEqual((row["proxy"]["result"], row["proxy"]["rating"], row["proxy"]["count"]), ("ok", 4.8, 321))
+        text = "\n".join(logs.output)
+        self.assertIn("shop-probe gmarket", text)
+        self.assertNotIn("<html", text)                            # 페이지 내용은 로그에 안 남김
+        self.assertNotIn(SECRET, text)
+
+    def test_probe_urls_cover_sites(self):
+        self.assertEqual(set(links.PROBE_URLS), {"11st", "gmarket", "auction", "ssg", "lotteon", "coupang", "danawa"})
+        for url in links.PROBE_URLS.values():
+            self.assertTrue(links.proxy_allowed(url), url)
+
+    def test_probe_only_on_render_until_cutoff(self):
+        with mock.patch.object(server.threading, "Thread") as th:
+            with mock.patch.object(server, "ON_RENDER", False):
+                self.assertFalse(server.start_shop_probe())
+            with mock.patch.object(server, "ON_RENDER", True):
+                late = server.SHOP_PROBE_UNTIL.replace(day=10)
+                self.assertFalse(server.start_shop_probe(now=late))
+                self.assertTrue(server.start_shop_probe(now=server.SHOP_PROBE_UNTIL.replace(hour=12)))
+            th.assert_called_once()
 
 
 if __name__ == "__main__":

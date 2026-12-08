@@ -317,6 +317,19 @@ def build_schema(with_condition: bool) -> dict:
 
 app = Flask(__name__)
 start_demo_seed()   # demo 결과를 search_cache에 (없는 것만, app.logger를 쓰므로 app을 만든 뒤)
+
+# 임시(12/08~12/09): Render에서 쇼핑몰별 직접/중계 접속·별점 읽기를 시험해 로그(shop-probe)로 남김 → MCP로 읽고 지움
+SHOP_PROBE_UNTIL = datetime(2026, 12, 9, 23, 59, tzinfo=KST)
+
+
+def start_shop_probe(now: datetime | None = None) -> bool:
+    if not ON_RENDER or (now or datetime.now(KST)) > SHOP_PROBE_UNTIL:
+        return False
+    threading.Thread(target=links.probe_sites, name="shop-probe", daemon=True).start()
+    return True
+
+
+start_shop_probe()
 if not app.debug:
     import logging
     app.logger.setLevel(logging.INFO)   # 단계별 시간 같은 info 로그도 남김 (gunicorn·Render 로그)
