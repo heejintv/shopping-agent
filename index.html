@@ -1016,6 +1016,7 @@ const NGROK_HEADERS = { "ngrok-skip-browser-warning": "1" };
 
 let demoMode = false;
 let authUser = null;   // 로그인한 사람 {id, email} | null (아래 "로그인" 부분에서 정함)
+let authChecked = false;   // Supabase 로그인 확인(INITIAL_SESSION)이 끝났는지. 끝나기 전엔 비로그인 안내를 숨김
 let serverReady = false;   // 검색 서버에 연결됐는지 (/me 호출 가능)
 let watchAlerts = [], watchKeywords = [], watchUnread = 0;   // 🔔 핫딜 알림 (refreshWatch가 채움)
 
@@ -2583,7 +2584,7 @@ async function authToken() {
 
 function renderAuth() {
   $("loginBtn").hidden = !!authUser;
-  $("loginHint").hidden = !!authUser;   // 비로그인 안내 줄 (FIRST-1)
+  $("loginHint").hidden = !authChecked || !!authUser;   // 비로그인 안내: 로그인 확인이 끝나고 비로그인일 때만 (FIRST-1)
   $("userBox").hidden = !authUser;
   const name = authUser ? String(authUser.email || "").split("@")[0] : "";
   $("userName").textContent = name;   // textContent: 이메일에 이상한 글자가 있어도 실행 안 됨
@@ -2679,6 +2680,7 @@ function setAuthUser(user) {
   const next = user ? { id: user.id, email: user.email || "" } : null;
   const changed = (next?.id || null) !== (prev?.id || null);
   authUser = next;
+  authChecked = true;   // 처음 불리는 때가 로그인 확인 결과(INITIAL_SESSION)
   renderAuth();
   if (changed && prev) wipeAccountScreen();
   if (changed) {
