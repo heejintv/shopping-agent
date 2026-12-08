@@ -257,35 +257,13 @@ class AdminShopCheckTest(ProxyBase):
         self.assertNotIn("쇼핑몰 접속 확인", ADMIN)
 
 
-class ProbeTest(ProxyBase):
-    def test_probe_rows_and_log(self):
-        self.direct.return_value = ('<html><title>G마켓</title><script>var d = {"avgStar": "4.6"};</script></html>', "ok")
-        with mock.patch.dict(os.environ, PROXY_ENV), self.assertLogs("pickit.links", "WARNING") as logs:
-            rows = links.probe_sites({"gmarket": "https://item.gmarket.co.kr/Item?goodscode=1"})
-        (row,) = rows
-        self.assertEqual(row["direct"]["result"], "ok")
-        self.assertIsNone(row["direct"]["rating"])                 # JSON-LD 없음
-        self.assertEqual(row["direct"]["hint"], "avgStar=4.6")     # 페이지 안 평점 값은 있음
-        self.assertEqual((row["proxy"]["result"], row["proxy"]["rating"], row["proxy"]["count"]), ("ok", 4.8, 321))
-        text = "\n".join(logs.output)
-        self.assertIn("shop-probe gmarket", text)
-        self.assertNotIn("<html", text)                            # 페이지 내용은 로그에 안 남김
-        self.assertNotIn(SECRET, text)
-
-    def test_probe_urls_cover_sites(self):
-        self.assertEqual(set(links.PROBE_URLS), {"11st", "gmarket", "auction", "ssg", "lotteon", "coupang", "danawa"})
-        for url in links.PROBE_URLS.values():
-            self.assertTrue(links.proxy_allowed(url), url)
-
-    def test_probe_only_on_render_until_cutoff(self):
-        with mock.patch.object(server.threading, "Thread") as th:
-            with mock.patch.object(server, "ON_RENDER", False):
-                self.assertFalse(server.start_shop_probe())
-            with mock.patch.object(server, "ON_RENDER", True):
-                late = server.SHOP_PROBE_UNTIL.replace(day=10)
-                self.assertFalse(server.start_shop_probe(now=late))
-                self.assertTrue(server.start_shop_probe(now=server.SHOP_PROBE_UNTIL.replace(hour=12)))
-            th.assert_called_once()
+class ProbeRemovedTest(unittest.TestCase):
+    def test_no_startup_probe(self):
+        """12/08 쇼핑몰별 시험(Render 시작 때마다 쇼핑몰 페이지 열기)은 끝나서 지움."""
+        for name in ("start_shop_probe", "SHOP_PROBE_UNTIL"):
+            self.assertFalse(hasattr(server, name), name)
+        for name in ("probe_sites", "PROBE_URLS"):
+            self.assertFalse(hasattr(links, name), name)
 
 
 if __name__ == "__main__":

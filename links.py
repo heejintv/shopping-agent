@@ -246,46 +246,6 @@ def shop_check(url: str = SHOP_CHECK_URL) -> dict:
     return {"url": url, "direct": one(fetch_page_info), "proxy": one(fetch_via_proxy), "proxy_in_search": proxy_enabled()}
 
 
-# 쇼핑몰별 시험 주소 (판매 중인 상품 페이지 1개씩, 12/08 웹 검색으로 고름)
-PROBE_URLS = {
-    "11st": "https://www.11st.co.kr/products/2454223923",
-    "gmarket": "https://item.gmarket.co.kr/Item?goodscode=2587715436",
-    "auction": "https://itempage3.auction.co.kr/DetailView.aspx?itemno=C206739999",
-    "ssg": "https://www.ssg.com/item/itemView.ssg?itemId=1000569713420",
-    "lotteon": "https://www.lotteon.com/p/product/LO2773867103",
-    "coupang": "https://www.coupang.com/vp/products/7131846109",
-    "danawa": SHOP_CHECK_URL,
-}
-# JSON-LD가 아닌 페이지 안 평점 값 (사이트마다 이름이 달라 흔한 이름만 찾아봄: 별점 읽기에 쓸 수 있는지 시험용)
-RATING_HINT = re.compile(r'"(ratingValue|avgStar|starPoint|starScore|reviewScore|reviewAvg|averageRating|avgRating'
-                         r'|satisfactionScore|buySatisfy\w*|productRating|rating)"\s*:\s*"?([0-5](?:\.\d+)?)\b', re.I)
-
-
-def probe_page(page: str | None, url: str) -> dict:
-    """열린 페이지에서 별점을 읽을 수 있는지: JSON-LD(extract_rating) + 페이지 안 평점 값 힌트."""
-    if page is None:
-        return {"rating": None, "count": None, "hint": None, "chars": 0}
-    rating, count = extract_rating(page, url)
-    m = RATING_HINT.search(page)
-    return {"rating": rating, "count": count, "hint": f"{m.group(1)}={m.group(2)}" if m else None, "chars": len(page)}
-
-
-def probe_sites(urls: dict | None = None) -> list[dict]:
-    """쇼핑몰마다 직접/중계로 열어 결과·별점 읽기를 시험 (내용은 안 남김). 결과 줄은 로그로도 남김."""
-    out = []
-    for site, url in (urls or PROBE_URLS).items():
-        row = {"site": site}
-        for mode, fetch in (("direct", fetch_page_info), ("proxy", fetch_via_proxy)):
-            page, reason = fetch(url)
-            row[mode] = {"result": reason, **probe_page(page, url)}
-        log.warning("shop-probe %s | 직접 %s 별점 %s/%s 힌트 %s %s자 | 중계 %s 별점 %s/%s 힌트 %s %s자", site,
-                    row["direct"]["result"], row["direct"]["rating"], row["direct"]["count"], row["direct"]["hint"],
-                    row["direct"]["chars"], row["proxy"]["result"], row["proxy"]["rating"], row["proxy"]["count"],
-                    row["proxy"]["hint"], row["proxy"]["chars"])
-        out.append(row)
-    return out
-
-
 def fetch_page(url: str) -> str | None:
     """정상(200) HTML이면 내용 앞부분, 아니면 None (오류·차단·시간 초과 포함)."""
     return fetch_page_info(url)[0]
