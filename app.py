@@ -624,10 +624,32 @@ def perform_search(q: str, c: str, path: Path, engine: str, step=None, job: Job 
     data["condition"] = c or None
     data["searched_at"] = now_kst()
     data["elapsed_sec"] = round(time.time() - started, 1)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_json_atomic(path, data)
     data.pop("cost_usd", None)
     timings["finalize"] = (time.time() - t) * 1000
     return data
+
+
+def write_json_atomic(path: Path, data: dict) -> None:
+    """임시 파일에 다 쓴 뒤 os.replace로 바꿔치기: 쓰다가 서버가 멈춰도 원래 파일이 잘린 채 남지 않음."""
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")   # .json으로 끝나지 않아 /history 목록에 안 잡힘
+    try:
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def read_cache(path: Path) -> dict | None:
+    """저장된 검색 결과. 없거나 깨졌으면(잘린 JSON 등) None → 저장된 결과 없음으로 처리."""
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        app.logger.warning("broken cache ignored: %s", path.name)
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def touch_recent(path: Path, data: dict) -> None:
@@ -635,7 +657,7 @@ def touch_recent(path: Path, data: dict) -> None:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
         raw["recent_at"] = now_kst()
-        path.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_json_atomic(path, raw)
         data["recent_at"] = raw["recent_at"]
     except (OSError, ValueError):
         app.logger.warning("recent_at update failed: %s", path.name)
@@ -697,7 +719,8 @@ def method_not_allowed(e):
 
 @app.errorhandler(500)
 def server_error(e):
-    app.logger.error("500 %s %s: %s", request.method, request.path, getattr(e, "original_exception", e))
+    app.logger.error("500 %s %s: %s", request.method, request.path,
+                     claude_errors.mask(str(getattr(e, "original_exception", e))))
     return jsonify(error="서버 오류가 났어요."), 500
 
 
@@ -799,10 +822,10 @@ def cached():
     c = " ".join((request.args.get("c") or "").split())
     if not q or len(q) > 100 or len(c) > 100:
         return jsonify(error="검색어를 확인해 주세요."), 400
-    path = cache_path(q, c)
-    if not path.exists():
+    raw = read_cache(cache_path(q, c))
+    if raw is None:
         return jsonify(error="저장된 결과가 없어요.", **limit_info()), 404
-    data = polish_result(json.loads(path.read_text(encoding="utf-8")))
+    data = polish_result(raw)
     data.pop("cost_usd", None)
     data.update(cached=True, **limit_info())
     return jsonify(data)
@@ -834,8 +857,9 @@ def search():
     done = lambda status, **kw: finish(user, "search", status, t0, query=q, exempt=unlimited, **kw)  # noqa: E731
     with lock:
         timings["cache"] = (time.time() - t0) * 1000
-        if path.exists():  # 캐시된 결과는 횟수 차감 없음
-            data = polish_result(json.loads(path.read_text(encoding="utf-8")))   # 예전 캐시의 "~있음" 같은 끝맺음 다듬기
+        raw = read_cache(path)   # 깨진 캐시는 None → 새로 검색해서 덮어씀
+        if raw is not None:  # 캐시된 결과는 횟수 차감 없음
+            data = polish_result(raw)   # 예전 캐시의 "~있음" 같은 끝맺음 다듬기
             touch_recent(path, data)
             data.pop("cost_usd", None)
             data.update(cached=True, **quota_info(unlimited, "search", None))
@@ -859,7 +883,7 @@ def search():
             done("timeout", engine=engine, ticket=ticket, error_kind="timeout")
             return jsonify(error=f"검색 시간이 {CLAUDE_TIMEOUT}초를 넘었어요. 다시 시도해 주세요."), 504
         except EngineError as e:  # 엔진(Gemini·claude) 한도 초과·로그인 오류 등은 이유를 화면에 보여줌
-            app.logger.warning("search engine failed: %s (%s)", e, e.__cause__)
+            app.logger.warning("search engine failed: %s (%s)", claude_errors.mask(str(e)), claude_errors.mask(str(e.__cause__)))
             record(ok=False, code=e.code)
             done("error", engine=engine, ticket=ticket, error_kind=claude_errors.error_kind(e))
             return jsonify(error=str(e)), 502
@@ -921,8 +945,9 @@ def search_stream():
             with query_lock(path):
                 timings["cache"] = (time.time() - t0) * 1000
                 step("cache", "캐시 확인")
-                if path.exists():
-                    data = polish_result(json.loads(path.read_text(encoding="utf-8")))
+                raw = read_cache(path)   # 깨진 캐시는 None → 새로 검색해서 덮어씀
+                if raw is not None:
+                    data = polish_result(raw)
                     touch_recent(path, data)   # 최근 검색 맨 앞으로
                     data.pop("cost_usd", None)
                     data.update(cached=True, **quota_info(unlimited, "search", None))
@@ -962,7 +987,7 @@ def search_stream():
             status = kind = "timeout"
             job.emit("error", {"error": f"검색 시간이 {CLAUDE_TIMEOUT}초를 넘었어요. 다시 시도해 주세요.", "status": 504})
         except EngineError as e:
-            app.logger.warning("search engine failed: %s (%s)", e, e.__cause__)
+            app.logger.warning("search engine failed: %s (%s)", claude_errors.mask(str(e)), claude_errors.mask(str(e.__cause__)))
             record(ok=False, code=e.code)
             kind = claude_errors.error_kind(e)
             job.emit("error", {"error": str(e), "status": 502})
@@ -1069,7 +1094,7 @@ def chat_api():
     try:
         out = chat.answer(question, results, history, compare)
     except EngineError as e:
-        app.logger.warning("chat failed: %s (%s)", e, e.__cause__)
+        app.logger.warning("chat failed: %s (%s)", claude_errors.mask(str(e)), claude_errors.mask(str(e.__cause__)))
         status = 503 if str(e) == chat.BUSY_MESSAGE else 502
         record(ok=False, code=e.code)
         finish(user, kind, "error", t0, query=topic, engine=chat.chat_engine(), ticket=ticket, exempt=unlimited)
@@ -1153,7 +1178,8 @@ def chat_action_step():
     try:
         out = react_graph.run(inp, cmd)
     except Exception as e:
-        app.logger.warning("chat action step failed: %s (%s)", e, getattr(e, "__cause__", None))
+        app.logger.warning("chat action step failed: %s (%s)", claude_errors.mask(str(e)),
+                           claude_errors.mask(str(getattr(e, "__cause__", None))))
         tools = react_graph.tools_of(cmd)
         actions.commands.drop(cmd)
         if first:
