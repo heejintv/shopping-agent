@@ -46,6 +46,7 @@ import actions
 import react_graph
 import admin_stats
 import auth
+import cache_db
 import chat
 import claude_errors
 import daily_report
@@ -84,6 +85,9 @@ if not ON_RENDER:   # Render에서는 설정을 전부 Render 환경변수로만
 DATA_DIR = Path(os.environ.get("DATA_DIR") or BASE_DIR)
 CACHE_DIR = DATA_DIR / "cache"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
+# 검색 결과 캐시를 Supabase search_cache 표에 저장·읽기 (Render 무료 서버는 재시작하면 cache/가 지워짐).
+# Render에서만 기본으로 켬 (내 PC·테스트는 SEARCH_CACHE_DB=1일 때만). DB가 실패하면 cache/ 파일로 대신함
+SEARCH_CACHE_DB = ON_RENDER or os.environ.get("SEARCH_CACHE_DB") == "1"
 
 # 회원 한 명의 하루 한도 (members.py가 Supabase usage_logs에서 셈)
 DAILY_LIMIT = int(os.environ.get("DAILY_LIMIT") or "5")
@@ -624,7 +628,7 @@ def perform_search(q: str, c: str, path: Path, engine: str, step=None, job: Job 
     data["condition"] = c or None
     data["searched_at"] = now_kst()
     data["elapsed_sec"] = round(time.time() - started, 1)
-    write_json_atomic(path, data)
+    save_cache(path, data)
     data.pop("cost_usd", None)
     timings["finalize"] = (time.time() - t) * 1000
     return data
@@ -640,8 +644,28 @@ def write_json_atomic(path: Path, data: dict) -> None:
         tmp.unlink(missing_ok=True)
 
 
+def save_cache(path: Path, data: dict) -> None:
+    """검색 결과 저장: DB(search_cache) + 파일(DB 실패 때 쓸 예비)."""
+    write_json_atomic(path, data)
+    if SEARCH_CACHE_DB:
+        try:
+            cache_db.put(path.stem, data)
+        except members.MemberError as e:
+            app.logger.warning("search_cache save failed (file only): %s", e)
+
+
 def read_cache(path: Path) -> dict | None:
-    """저장된 검색 결과. 없거나 깨졌으면(잘린 JSON 등) None → 저장된 결과 없음으로 처리."""
+    """저장된 검색 결과. DB에서 읽고, DB가 실패하면 파일에서. 없거나 깨졌으면 None."""
+    if SEARCH_CACHE_DB:
+        try:
+            return cache_db.get(path.stem)
+        except members.MemberError as e:
+            app.logger.warning("search_cache read failed (using file): %s", e)
+    return read_cache_file(path)
+
+
+def read_cache_file(path: Path) -> dict | None:
+    """파일 캐시. 없거나 깨졌으면(잘린 JSON 등) None → 저장된 결과 없음으로 처리."""
     if not path.exists():
         return None
     try:
@@ -654,9 +678,18 @@ def read_cache(path: Path) -> dict | None:
 
 def touch_recent(path: Path, data: dict) -> None:
     """저장된 결과로 다시 검색함: 최근 검색 순서를 맨 앞으로 (recent_at). 검색 시각(searched_at)은 그대로."""
+    recent = now_kst()
+    if SEARCH_CACHE_DB:
+        try:
+            cache_db.touch(path.stem, recent)
+            data["recent_at"] = recent
+        except members.MemberError as e:
+            app.logger.warning("search_cache touch failed: %s", e)
+        if not path.exists():   # 재시작 뒤라 예비 파일이 없으면 DB만으로 충분
+            return
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-        raw["recent_at"] = now_kst()
+        raw["recent_at"] = recent
         write_json_atomic(path, raw)
         data["recent_at"] = raw["recent_at"]
     except (OSError, ValueError):
@@ -774,7 +807,19 @@ HISTORY_ID = re.compile(r"^[0-9a-f]{32}$")
 
 @app.get("/history")
 def history():
-    """cache/에 저장된 검색어 목록 (최근 검색 순). 형식은 demo/index.json과 같다."""
+    """최근 검색 목록 (최근 검색 순). DB(search_cache)에서 읽고, DB가 실패하면 cache/ 파일에서. 형식은 demo/index.json과 같다."""
+    if SEARCH_CACHE_DB:
+        try:
+            return jsonify([{
+                "query": r.get("query"),
+                "condition": r.get("condition"),
+                "file": f"{r.get('key')}.json",
+                "searched_at": kst_text(r.get("searched_at")),
+                "recent_at": kst_text(r.get("recent_at")) or kst_text(r.get("searched_at")),
+                "count": r.get("product_count") or 0,
+            } for r in cache_db.recent(30) if r.get("query") and HISTORY_ID.match(str(r.get("key")))])
+        except members.MemberError as e:
+            app.logger.warning("search_cache list failed (using files): %s", e)
     items = []
     for f in CACHE_DIR.glob("*.json"):
         try:
@@ -806,10 +851,10 @@ def history():
 def history_item(name):
     """저장된 검색 결과 하나. claude를 실행하지 않고 횟수도 차감하지 않는다."""
     key = name.removesuffix(".json")
-    path = CACHE_DIR / f"{key}.json"
-    if not HISTORY_ID.match(key) or not path.exists():
+    raw = read_cache(CACHE_DIR / f"{key}.json") if HISTORY_ID.match(key) else None
+    if raw is None:
         return jsonify(error="저장된 검색 결과가 없어요."), 404
-    data = polish_result(json.loads(path.read_text(encoding="utf-8")))
+    data = polish_result(raw)
     data.pop("cost_usd", None)
     data.update(cached=True, **limit_info())
     return jsonify(data)
