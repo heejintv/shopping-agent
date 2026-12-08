@@ -579,7 +579,8 @@ def run_search(q: str, c: str, engine: str, job: Job | None = None) -> dict:
 
 
 def retry_links(failed: list[dict], engine: str, job: Job | None = None) -> float | None:
-    """검증 실패한 상품들만 같은 엔진으로 한 번 더 상세 페이지를 찾고 검증한다. 비용(USD)을 돌려준다."""
+    """검증 실패한 상품들만 같은 엔진으로 한 번 더 상세 페이지를 찾고 검증한다. 비용(USD)을 돌려준다.
+    지금 새 검색(perform_search)에서는 부르지 않음 (검색 시간 단축, 링크가 없으면 화면에서 "쇼핑몰에서 찾기")."""
     items = "\n".join(f"{i}. {p['brand']} {p['model']}" for i, p in enumerate(failed, 1))
     out = call_engine(RETRY_PROMPT.format(items=items), RETRY_SCHEMA, RETRY_TIMEOUT, engine, job)
     found = {x.get("no"): x.get("url") for x in out.get("links", [])}
@@ -628,7 +629,7 @@ def log_steps(q: str, timings: dict) -> None:
 
 def perform_search(q: str, c: str, path: Path, engine: str, step=None, job: Job | None = None,
                    timings: dict | None = None) -> dict:
-    """새 검색 본체: 엔진 검색 → 링크 검증(실패한 것만 한 번 재검색) → 문구 정리 → 캐시 저장.
+    """새 검색 본체: 엔진 검색 → 링크 검증(실패한 링크는 비움, 재검색 없음) → 문구 정리 → 캐시 저장.
     step(단계, 글자, done, total)로 진행 상황을 알린다. 예외(시간 초과·엔진 오류·취소)는 호출한 쪽에서 처리."""
     step = step or (lambda *a, **k: None)
     check = job.check if job else (lambda: None)
@@ -642,34 +643,18 @@ def perform_search(q: str, c: str, path: Path, engine: str, step=None, job: Job 
     products = data.get("products") or []
     t = time.time()
     step("links", "링크 확인 중", 0, len(products))
-    # 링크마다 실제 접속해서 확인 → 진짜 틀린 링크(404·다른 상품 페이지)만 한 번 더 찾기 → 그래도 실패하면 링크 없음
-    failed = verify_links(products, on_progress=lambda d, n: step("links", "링크 확인 중", d, n))
+    # 링크마다 실제 접속해서 확인 → 실패하면 링크 없음 (다시 찾지 않음)
+    verify_links(products, on_progress=lambda d, n: step("links", "링크 확인 중", d, n))
     timings["links"] = (time.time() - t) * 1000
     check()
-    t = time.time()
-    if few_links(products):   # 링크가 거의 없으면 링크 없는 상품도 같이 다시 찾기 (재검색은 이번 한 번뿐, 횟수 차감 없음)
-        stats.bump("link_few_retry")
-        failed = failed + [p for p in products if not has_link(p) and all(p is not f for f in failed)]
-    if failed:
-        stats.bump("link_retries")
-        step("links", "링크 다시 찾는 중", len(products) - len(failed), len(products))
-        try:
-            cost = retry_links(failed, engine, job)
-            if cost and data.get("cost_usd") is not None:
-                data["cost_usd"] = round(data["cost_usd"] + cost, 4)
-        except Cancelled:
-            raise
-        except Exception:  # 재시도가 실패해도 검색 결과는 그대로 돌려줌 (해당 상품은 링크 확인 안 됨)
-            app.logger.exception("link retry failed")
-    elif any(p.get("url_verified") is False for p in products):
-        stats.bump("link_retry_skipped")   # 확인 못 한 링크는 있지만 차단·시간 초과라 재검색 안 함
-    timings["retry"] = (time.time() - t) * 1000
-    check()
+    # 링크를 못 찾은 상품은 다시 찾지 않음 (재검색은 1~5분 걸려 검색이 느려짐) → 화면에서 바로 "쇼핑몰에서 찾기"
+    if any(not has_link(p) for p in products):
+        stats.bump("link_retry_skipped")
     t = time.time()
     step("finalize", "결과 정리 중")
     polish_result(data)   # 추천 이유 끝맺음을 "~해요/~예요"로
     clean_notes(data)
-    data["link_retry"] = len(failed)
+    data["link_retry"] = 0   # 링크 재검색 안 함 (예전 결과와 같은 칸 유지)
     data["engine"] = engine
     if engine == "gemini":
         data["engine_model"] = gemini_model()

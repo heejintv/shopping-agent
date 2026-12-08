@@ -2,6 +2,22 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
+<meta name="pickit-build" content="e7341a5769aa">
+<script>
+// 새 배포 확인: GitHub Pages는 index.html도 10분 캐시함 → 작은 version.json을 캐시 없이 받아 이 페이지의 빌드 번호와 비교.
+// 다르면 index.html을 새로 받아(cache: "reload"로 브라우저 캐시도 갈아 끼움) 한 번만 새로고침. 빌드 번호는 tools/asset_version.py가 넣음
+(() => {
+  const mine = document.querySelector('meta[name="pickit-build"]')?.content;
+  if (!mine || !/^https?:$/.test(location.protocol)) return;
+  fetch("version.json", { cache: "no-store" }).then(r => r.ok ? r.json() : null).then(v => {
+    if (!v || !v.build || v.build === mine) return;
+    const key = "pickit:reloaded:" + v.build;
+    if (sessionStorage.getItem(key)) return;   // 같은 새 버전으로는 한 번만 (무한 새로고침 방지)
+    sessionStorage.setItem(key, "1");
+    return fetch(location.href.split("#")[0], { cache: "reload" }).finally(() => location.reload());
+  }).catch(() => {});
+})();
+</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pickit · AI 쇼핑 비교</title>
 <meta name="description" content="AI가 웹을 검색해 인기 모델 5개를 비교하고, 딱 맞는 하나를 골라드려요.">
@@ -88,6 +104,7 @@
   .pick .fit { align-self: flex-start; margin-top: 8px; }
   table.no-fit .fit-col { display: none !important; }
   .table-note { margin: -2px 0 10px; font-size: 13px; word-break: keep-all; }   /* 비교표 위 회색 안내 한 줄 */
+  table.no-rating .rating-col { display: none !important; }   /* 별점이 하나도 없는 결과: 별점 칸 숨김 */
   #status { margin-top: 10px; font-size: 13px; color: var(--muted); min-height: 20px; }
   #status.ok { color: var(--value); }
   #status.bad { color: var(--bad); }
@@ -840,7 +857,7 @@
 
     <section class="panel" id="tablePanel">
       <div class="table-head"><h2>모델별 비교</h2></div>
-      <p class="na table-note">가격·평점은 판매처에서 최종 확인해 주세요</p>
+      <p class="na table-note" id="tableNote">가격·평점은 판매처에서 최종 확인해 주세요</p>
       <div class="table-tools">
         <div class="fchips" id="fchips" role="group" aria-label="비교표 필터">
           <button type="button" class="fchip" id="fPrice" aria-expanded="false" aria-controls="pricePanel">💰 <span id="priceChipLabel">가격 범위</span> <span class="caret">▾</span></button>
@@ -991,16 +1008,18 @@ const productUrl = p => p && p.url_verified !== false ? safeUrl(p.url) : null;
 const findUrl = p => "https://search.shopping.naver.com/search/all?query=" + encodeURIComponent(`${p.brand || ""} ${p.model || ""}`.trim());
 const findLink = p => `<a class="find-link" href="${esc(findUrl(p))}" target="_blank" rel="noopener noreferrer" title="상품 페이지 링크를 찾지 못해 네이버쇼핑 검색으로 열어요">쇼핑몰에서 찾기</a>`;
 const hasLink = p => !!(productUrl(p) || unverifiedUrl(p));
-// 요약 줄에 null·URL 같은 개발 용어가 섞인 메모(예전 저장 결과)는 쉬운 말로 바꿈
-const DEV_WORDS = /\b(?:null|none|undefined|nan|n\/a|urls?|json|true|false)\b/i;
-const cleanNotes = (notes, items) => !notes || !DEV_WORDS.test(notes) ? notes
-  : items.some(p => !hasLink(p)) ? "상품 링크를 찾지 못했어요" : null;
 // 확인 불가: 쇼핑몰이 서버 접속을 막아 열어 보지 못한 링크 → 확인된 링크와 똑같이 '상품 보기 ↗'
 // (링크를 못 구한 것처럼 보이지 않게. 비교표 위 "가격·평점은 판매처에서 최종 확인해 주세요"로 안내)
 const unverifiedUrl = p => p && p.url_status === "unverifiable" ? safeUrl(p.url) : null;
 const shopUrl = p => productUrl(p) || unverifiedUrl(p);
 const shopLink = u => `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">상품 보기 ↗</a>`;
 const cleanCond = s => (s || "").trim().split(/\s+/).join(" ");
+const normQ = s => (s || "").trim().split(/\s+/).join(" ").toLowerCase();
+let lastCond = null;   // 마지막으로 보여 준 결과의 {q, c} (검색어가 바뀌면 이 조건은 따라가지 않음)
+// 검색어가 지난 결과와 다르면 지난 조건은 비움. 사용자가 새로 쓴 조건·같은 검색어면 그대로
+function condForQuery(q, c, last) {
+  return last && normQ(q) !== last.q && cleanCond(c) === last.c ? "" : c;
+}
 const FIT_CLASS = { "높음": "high", "보통": "mid", "낮음": "low" };
 const fitBadge = f => f ? `<span class="fit ${FIT_CLASS[f] || "low"}">적합도 ${esc(f)}</span>` : "";
 
@@ -1381,6 +1400,7 @@ $("f").addEventListener("submit", async e => {
 // 검색 본체. 결과: {ok: true, result} | {ok: false, error}
 async function submitSearch() {
   const q = $("q").value.trim();
+  $("c").value = condForQuery(q, $("c").value, lastCond);   // 검색어를 바꿨으면 지난 조건은 따라가지 않음 (⚡ 검색 포함)
   const c = cleanCond($("c").value);
   if (!q) return { ok: false, error: "검색어가 비어 있어요." };
   hideError();
@@ -1580,15 +1600,6 @@ $("sort").addEventListener("click", e => {
   renderTable();
 });
 
-// 요약 줄 메모: 개발 용어는 빼고, 링크 없는 상품이 있으면 "N개 상품은 상품 링크를 찾지 못했어요"
-function noLinkNote(notes, items) {
-  const clean = cleanNotes(notes, items);
-  const n = items.filter(p => !hasLink(p)).length;
-  const line = n ? `${n === items.length ? "모든" : n + "개"} 상품은 상품 링크를 찾지 못했어요` : "";
-  if (!line) return clean;
-  return clean && clean !== "상품 링크를 찾지 못했어요" ? `${clean} · ${line}` : line;
-}
-
 function render(d) {
   const items = d.products || [];
   chatReset(items.length ? d : null);
@@ -1605,9 +1616,10 @@ function render(d) {
   $("rfew").hidden = !(items.length > 0 && items.length <= 3);   // 3개 이하면 다른 검색어 안내
   $("reqCond").innerHTML = cond ? `요청한 조건: <b>${esc(cond)}</b>` : "";
   $("reqCond").style.display = cond ? "block" : "none";
+  // 하단 메모: 별점·링크를 확인 못 했다 같은 내부 사정(AI 메모)은 빼고 가격 안내 한 줄 (저장된 결과도 같은 규칙)
   $("meta").textContent = [
     d.cached ? `저장된 결과 (검색 시각 ${fmtTime(d.searched_at)})` : `방금 검색함 (${d.elapsed_sec}초)`,
-    noLinkNote(d.notes, items), "가격은 수시로 바뀌니 구매 전 링크에서 다시 확인하세요.",
+    "가격은 수시로 바뀌니 구매 전 확인하세요",
   ].filter(Boolean).join(" · ");
 
   // 조건에 맞는 상품이 없을 때: 지어낸 결과 대신 안내만
@@ -1674,6 +1686,10 @@ function render(d) {
   }).join("");
 
   current = { items, cheapest, valueP, qualityP, max: Math.max(...priced.map(p => p.price), 1) };
+  lastCond = { q: normQ(d.query || $("q").value), c: cond };   // 다음 검색에서 검색어가 바뀌면 이 조건은 비움
+  const anyRating = items.some(hasRating);   // 별점이 하나도 없으면 별점 칸과 별점 안내("가격·평점은…")를 숨김
+  $("table").classList.toggle("no-rating", !anyRating);
+  $("tableNote").hidden = !anyRating;
   $("table").classList.toggle("no-fit", !cond);  // 조건 없으면 적합도 칸 숨김
   initFilters(items);   // 새 검색·최근 검색으로 결과가 바뀌면 필터 초기화
   rowsEnter = true;     // 이번 한 번만 표 행 등장 효과 (정렬·필터로 다시 그릴 땐 없음)
@@ -3061,6 +3077,7 @@ const cancelDealWait = () => endDealWait();   // 사용자가 직접 쓰겠다�
 $("q").addEventListener("pointerdown", cancelDealWait);
 $("q").addEventListener("keydown", cancelDealWait);
 $("q").addEventListener("input", () => { $("dealHint").hidden = true; });   // 검색어를 고치면 핫딜가 안내는 숨김
+$("q").addEventListener("input", () => { $("c").value = condForQuery($("q").value, $("c").value, lastCond); });   // 다른 검색어를 치면 지난 조건 비움
 $("watchKwForm").addEventListener("submit", async e => {
   e.preventDefault();
   const keyword = $("watchKwInput").value.trim().split(/\s+/).join(" ");

@@ -60,20 +60,19 @@ class FallbackBase(unittest.TestCase):
 
 
 class RetryTest(FallbackBase):
-    def test_few_links_retry_once(self):
-        """5개 중 링크 1개(절반 미만) → 링크 없는 4개만 한 번 다시 찾음, 찾은 건 채워짐."""
+    def test_few_links_no_retry(self):
+        """5개 중 링크 1개여도 다시 찾지 않음 (검색 시간 단축) → 링크 없는 4개는 화면에서 "쇼핑몰에서 찾기"."""
         data, calls = self.search([product(1, "https://a.com/1")] + [product(i) for i in range(2, 6)],
                                   found={1: "https://www.coupang.com/vp/products/2"})
-        self.assertEqual(len(calls), 2)                       # 검색 1번 + 링크 다시 찾기 1번
-        self.assertIn("1. B M2", calls[1])
-        self.assertNotIn("B M1", calls[1])                    # 이미 링크 있는 상품은 안 넣음
-        self.assertEqual(data["products"][1]["url"], "https://www.coupang.com/vp/products/2")
-        self.assertEqual(data["link_retry"], 4)
+        self.assertEqual(len(calls), 1)                       # 검색 1번뿐
+        self.assertEqual(data["products"][0]["url"], "https://a.com/1")
+        self.assertTrue(all(not p.get("url") for p in data["products"][1:]))
+        self.assertEqual(data["link_retry"], 0)
 
     def test_still_none_keeps_result(self):
-        """다시 해도 못 찾으면 결과는 그대로 (또 다시 찾지 않음)."""
+        """링크가 하나도 없어도 결과는 그대로 (다시 찾지 않음)."""
         data, calls = self.search([product(i) for i in range(1, 6)])
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 1)
         self.assertEqual(len(data["products"]), 5)
         self.assertTrue(all(not p.get("url") for p in data["products"]))
 
@@ -81,14 +80,12 @@ class RetryTest(FallbackBase):
         data, calls = self.search([product(1, "https://a.com/1"), product(2, "https://a.com/2"), product(3), product(4)])
         self.assertEqual(len(calls), 1)
 
-    def test_retry_failure_keeps_result(self):
-        def engine(prompt, *a, **k):
-            if prompt.startswith("아래 상품들의"):
-                raise RuntimeError("시간 초과")
-            return {"products": [product(1), product(2)], "value_pick": None, "quality_pick": None, "notes": None}
-        with mock.patch.object(server, "call_engine", side_effect=engine):
-            data = server.perform_search("마우스", "", self.dir / "x.json", "gemini")
+    def test_retry_never_called(self):
+        """링크 다시 찾기(retry_links)는 새 검색에서 부르지 않음."""
+        with mock.patch.object(server, "retry_links", side_effect=AssertionError("부르면 안 돼요")):
+            data, calls = self.search([product(1), product(2)])
         self.assertEqual(len(data["products"]), 2)
+        self.assertEqual(len(calls), 1)
 
     def test_unverifiable_counts_as_link(self):
         self.assertTrue(server.has_link({"url": "https://x.com", "url_verified": False, "url_status": "unverifiable"}))
@@ -136,7 +133,7 @@ class PageTest(unittest.TestCase):
         self.assertIn("search.shopping.naver.com/search/all?query=", html)
         self.assertIn("쇼핑몰에서 찾기", html)
         self.assertIn("a.find-link", html)                     # 회색 버튼 (진짜 링크와 구분)
-        self.assertIn("상품 링크를 찾지 못했어요", html)
+        self.assertNotIn("상품 링크를 찾지 못했어요", html)   # 하단 메모의 내부 사정 문구는 뺌 (버튼으로 충분)
 
 
 if __name__ == "__main__":
