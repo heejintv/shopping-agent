@@ -369,11 +369,20 @@ def _reject(p: dict, url: str | None) -> None:
             rejected.append(url)
 
 
+def skip_sites() -> set[str]:
+    """Render에서 접속을 기다리지 않고 바로 건너뛸 사이트 (링크는 남기고 '확인 불가').
+    LINK_SKIP_SITES(쉼표로, 빈 값이면 없음)로 바꿈. 기본은 다나와: Render IP로 매번 403 (12/07·12/08 로그, /stats danawa 0/5)."""
+    raw = os.environ.get("LINK_SKIP_SITES")
+    return {s.strip().lower() for s in ("danawa" if raw is None else raw).split(",") if s.strip()}
+
+
 def _check(url: str | None, model: str, batch: dict | None) -> tuple[str | None, str]:
-    """링크 하나 확인. Render에서는 같은 검색에서 이미 차단된 사이트나 30분 안에 차단된 사이트를 건너뛴다."""
+    """링크 하나 확인. Render에서는 차단으로 알려진 사이트, 같은 검색에서 이미 차단된 사이트,
+    30분 안에 차단된 사이트를 접속 없이 건너뛴다."""
     if url and block_mode():
         site = site_name(url)
-        if site_remembered_blocked(site) or (batch is not None and site in batch["blocked"]):
+        if (site in skip_sites() or site_remembered_blocked(site)
+                or (batch is not None and site in batch["blocked"])):
             return None, "skipped_blocked"
     page, reason = check_page_info(url, model)
     if url and block_mode() and reason in BLOCK_REASONS:
@@ -420,7 +429,7 @@ def _finalize_failed(p: dict, batch: dict | None = None) -> None:
     blocked_site = url and (site_blocked(url) or site_remembered_blocked(site_name(url))
                             or (batch is not None and site_name(url) in batch["blocked"]))
     if url and block_mode() and (reason == "skipped_blocked" or (reason in BLOCK_REASONS and blocked_site)):
-        p["url_status"] = "unverifiable"   # 화면: 회색 '상품 보기 (미확인)'
+        p["url_status"] = "unverifiable"   # 화면: 확인된 링크와 똑같이 '상품 보기 ↗'
         return
     _reject(p, url)
     p["url"] = None

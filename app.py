@@ -249,6 +249,9 @@ SCHEMA = {
 PROMPT = """상품 "{q}"의 한국 쇼핑몰(다나와·네이버쇼핑·쿠팡 등) 가격을 비교해.
 - 웹 검색은 최대 3번. 다나와 같은 가격비교 사이트 위주로 찾아.
 - 인기 상위 5개 모델만: price(원, 숫자), store, rating(5점), review_count, pros/cons(각 1~2개), url.
+- rating·review_count: 웹 검색 결과나 연 페이지에 보이는 별점(5점 만점으로)과 리뷰(상품평) 수를 그대로 옮겨.
+  다나와·쇼핑몰 검색 결과 목록에 보이는 별점·상품의견 수도 돼. 보이지 않으면 null, 지어내지 마.
+- cons는 상품 자체의 단점만. 평점·리뷰·가격 정보를 못 찾은 사실은 cons에 쓰지 마.
 - url: 그 상품 하나의 상세 페이지 주소. 기획전·이벤트·카테고리·검색·목록 페이지는 안 됨.
   쇼핑몰 여러 곳에서 찾아: 쿠팡(coupang.com/vp/products/...), 11번가(11st.co.kr/products/...),
   G마켓(item.gmarket.co.kr/Item?goodscode=...), 네이버쇼핑(smartstore.naver.com/.../products/... 또는 search.shopping.naver.com/catalog/...),
@@ -587,7 +590,7 @@ def retry_links(failed: list[dict], engine: str, job: Job | None = None) -> floa
 
 
 def has_link(p: dict) -> bool:
-    """화면에 '상품 보기'로 나올 링크가 있음: 확인된 상세 페이지, 또는 차단돼 확인 못 한 링크(미확인)."""
+    """화면에 '상품 보기'로 나올 링크가 있음: 확인된 상세 페이지, 또는 쇼핑몰이 서버 접속을 막아 확인 못 한 링크."""
     return bool(p.get("url")) and (p.get("url_verified") is not False or p.get("url_status") == "unverifiable")
 
 

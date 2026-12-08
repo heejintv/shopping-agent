@@ -191,6 +191,15 @@ def is_placeholder(text) -> bool:
     return isinstance(text, str) and bool(PLACEHOLDER.fullmatch(text.strip()))
 
 
+# "평점·리뷰를 확인 못함" 류: 상품의 단점이 아니라 정보가 없다는 말 → 단점 목록에서 뺌 (index.html RATING_UNKNOWN과 같은 규칙)
+# "리뷰 12건으로 적어요"·"별점 4.5로 낮아요" 같은 진짜 단점은 남김
+RATING_UNKNOWN = re.compile(r"(평점|별점|리뷰|후기|상품평)[^.!?]*?(확인\s*(하지\s*)?(못|안\s*됨|불가)|미확인|정보\s*(가|는)?\s*(없|부족)|찾지\s*못|알\s*수\s*없)")
+
+
+def is_rating_unknown(text: str) -> bool:
+    return bool(RATING_UNKNOWN.search(text))
+
+
 def polish_result(data: dict) -> dict:
     """검색 결과의 추천 이유(가성비·품질), 조건 적합 이유, 장점·단점을 다듬는다. data를 고쳐서 돌려줌."""
     if not isinstance(data, dict):
@@ -206,7 +215,8 @@ def polish_result(data: dict) -> dict:
             p["fit_reason"] = polite(p["fit_reason"])
         for k in ("pros", "cons"):
             if isinstance(p.get(k), list):
-                p[k] = [polite(t) for t in p[k] if isinstance(t, str) and t.strip() and not is_placeholder(t)]
+                p[k] = [polite(t) for t in p[k] if isinstance(t, str) and t.strip() and not is_placeholder(t)
+                        and not (k == "cons" and is_rating_unknown(t))]
     return data
 
 

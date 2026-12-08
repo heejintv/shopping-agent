@@ -87,8 +87,7 @@
   td.fit-c .fit-why { display: block; color: var(--muted); margin-top: 4px; }
   .pick .fit { align-self: flex-start; margin-top: 8px; }
   table.no-fit .fit-col { display: none !important; }
-  table.no-rating .rating-col { display: none !important; }
-  .rating-note { font-size: 13px; margin-top: 10px; }
+  .table-note { margin: -2px 0 10px; font-size: 13px; word-break: keep-all; }   /* 비교표 위 회색 안내 한 줄 */
   #status { margin-top: 10px; font-size: 13px; color: var(--muted); min-height: 20px; }
   #status.ok { color: var(--value); }
   #status.bad { color: var(--bad); }
@@ -313,9 +312,6 @@
   a.find-link, .pick .go a.find-link { display: inline-block; padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px;
     background: var(--soft); color: var(--muted); font-size: 12px; font-weight: 500; text-decoration: none; white-space: nowrap; }
   a.find-link:hover, .pick .go a.find-link:hover { color: var(--text); text-decoration: none; }
-  a.uv-link, .pick .go a.uv-link { color: var(--muted); text-decoration: underline dashed; text-underline-offset: 3px; white-space: nowrap; }
-  a.uv-link small { font-size: 11px; }
-  a.uv-link:hover { color: var(--text); }
 
   /* 좁은 화면: 표를 카드 목록으로 */
   @media (max-width: 760px) {
@@ -844,6 +840,7 @@
 
     <section class="panel" id="tablePanel">
       <div class="table-head"><h2>모델별 비교</h2></div>
+      <p class="na table-note">가격·평점은 판매처에서 최종 확인해 주세요</p>
       <div class="table-tools">
         <div class="fchips" id="fchips" role="group" aria-label="비교표 필터">
           <button type="button" class="fchip" id="fPrice" aria-expanded="false" aria-controls="pricePanel">💰 <span id="priceChipLabel">가격 범위</span> <span class="caret">▾</span></button>
@@ -869,7 +866,6 @@
         <thead><tr><th>모델</th><th class="fit-col">조건 적합도</th><th>가격</th><th class="rating-col">별점</th><th>장점</th><th>단점</th><th></th></tr></thead>
         <tbody id="tbody"></tbody>
       </table>
-      <div class="na rating-note" id="ratingNote" hidden>이번 검색에서는 별점 정보를 확인하지 못했어요</div>
       <div class="meta" id="meta"></div>
     </section>
   </div>
@@ -981,7 +977,12 @@ async function readJson(res) {
 }
 const safeUrl = u => /^https?:\/\//i.test(u || "") ? u : null;
 const DASH = '<span class="na" aria-label="정보 없음">–</span>';
-const list = (arr, cls, empty = NA) => arr && arr.length ? `<ul class="pc ${cls}">${arr.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : empty;
+// "평점·리뷰 확인 못함" 류는 단점이 아님 → 단점 목록에서 뺌 (polish.py RATING_UNKNOWN과 같은 규칙: 데모·찜처럼 서버를 안 거친 결과용)
+const RATING_UNKNOWN = /(평점|별점|리뷰|후기|상품평)[^.!?]*?(확인\s*(하지\s*)?(못|안\s*됨|불가)|미확인|정보\s*(가|는)?\s*(없|부족)|찾지\s*못|알\s*수\s*없)/;
+const list = (arr, cls, empty = NA) => {
+  if (cls === "cons" && Array.isArray(arr)) arr = arr.filter(t => !RATING_UNKNOWN.test(t));   // RATING_UNKNOWN
+  return arr && arr.length ? `<ul class="pc ${cls}">${arr.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : empty;
+};
 const hasRating = p => typeof p.rating === "number";
 const hasPrice = p => typeof p.price === "number";
 // 서버가 검증한 상품 페이지 링크만 버튼으로 보여줌. 검증 실패면 "링크 확인 안 됨"
@@ -994,10 +995,11 @@ const hasLink = p => !!(productUrl(p) || unverifiedUrl(p));
 const DEV_WORDS = /\b(?:null|none|undefined|nan|n\/a|urls?|json|true|false)\b/i;
 const cleanNotes = (notes, items) => !notes || !DEV_WORDS.test(notes) ? notes
   : items.some(p => !hasLink(p)) ? "상품 링크를 찾지 못했어요" : null;
-// 확인 불가: 서버에서 그 쇼핑몰이 차단돼 열어 보지 못한 링크 → 회색 '상품 보기 (미확인)', 누르기 전에 안내
-const UV_TIP = "서버에서 확인하지 못한 링크예요";
+// 확인 불가: 쇼핑몰이 서버 접속을 막아 열어 보지 못한 링크 → 확인된 링크와 똑같이 '상품 보기 ↗'
+// (링크를 못 구한 것처럼 보이지 않게. 비교표 위 "가격·평점은 판매처에서 최종 확인해 주세요"로 안내)
 const unverifiedUrl = p => p && p.url_status === "unverifiable" ? safeUrl(p.url) : null;
-const uvLink = (u, label) => `<a class="uv-link" href="${esc(u)}" target="_blank" rel="noopener noreferrer" title="${UV_TIP}">${label} <small>(미확인)</small></a>`;
+const shopUrl = p => productUrl(p) || unverifiedUrl(p);
+const shopLink = u => `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">상품 보기 ↗</a>`;
 const cleanCond = s => (s || "").trim().split(/\s+/).join(" ");
 const FIT_CLASS = { "높음": "high", "보통": "mid", "낮음": "low" };
 const fitBadge = f => f ? `<span class="fit ${FIT_CLASS[f] || "low"}">적합도 ${esc(f)}</span>` : "";
@@ -1653,7 +1655,7 @@ function render(d) {
       return `<div class="pick ${ks[0].cls} empty">${tags}
         <div class="empty-body">${EMPTY_ICON}<b>판단할 정보가 부족해요</b><small>${ks[0].empty}</small></div></div>`;
     }
-    const url = productUrl(p);
+    const url = shopUrl(p);
     const price = p ? fmtPrice(p.price, p.currency) : null;
     const whyHtml = whys.map(w => `<p class="why">${whys.length > 1 ? `<b>${w.label}</b>` : ""}${esc(w.text)}</p>`).join("");
     return `<div class="pick ${ks[0].cls}"${pid(p)}>${tags}${p ? heartBtn(p, items.indexOf(p)) : ""}
@@ -1664,16 +1666,11 @@ function render(d) {
       <div class="price"${p && hasPrice(p) ? ` data-count="${p.price}" data-cur="${esc(p.currency || "")}"` : ""}>${price ?? '<span class="na" style="font-size:16px;font-weight:400">가격 확인 안 됨</span>'}</div>
       ${p?.store ? `<div class="store">${esc(p.store)}</div>` : ""}
       ${whyHtml}
-      ${url ? `<div class="go"><a href="${esc(url)}" target="_blank" rel="noopener noreferrer">상품 보기 →</a></div>`
-            : unverifiedUrl(p) ? `<div class="go">${uvLink(unverifiedUrl(p), "상품 보기")}</div>`
-            : p ? `<div class="go">${findLink(p)}</div>` : ""}</div>`;
+      ${url ? `<div class="go">${shopLink(url)}</div>` : p ? `<div class="go">${findLink(p)}</div>` : ""}</div>`;
   }).join("");
 
   current = { items, cheapest, valueP, qualityP, max: Math.max(...priced.map(p => p.price), 1) };
   $("table").classList.toggle("no-fit", !cond);  // 조건 없으면 적합도 칸 숨김
-  const anyRating = items.some(hasRating);   // 별점이 하나도 없으면 별점 칸을 숨기고 표 아래에 안내
-  $("table").classList.toggle("no-rating", !anyRating);
-  $("ratingNote").hidden = anyRating;
   initFilters(items);   // 새 검색·최근 검색으로 결과가 바뀌면 필터 초기화
   rowsEnter = true;     // 이번 한 번만 표 행 등장 효과 (정렬·필터로 다시 그릴 땐 없음)
   renderTable();
@@ -1695,13 +1692,13 @@ function renderTable() {
     rows.sort((a, b) => hasPrice(a) && hasPrice(b) ? (a.price - b.price) * dir : hasPrice(b) - hasPrice(a));
   }
   $("tbody").innerHTML = rows.map(p => {
-    const url = productUrl(p);
+    const url = shopUrl(p);
     const badges = [
       p === valueP && '<span class="badge value">가성비</span>',
       p === qualityP && '<span class="badge quality">품질</span>',
       p === cheapest && '<span class="badge cheap">최저가</span>',
     ].filter(Boolean).join("");
-    const rating = p.rating == null ? DASH
+    const rating = p.rating == null ? '<span class="na">평점 정보 없음</span>'
       : `★ ${esc(p.rating)}${p.review_count != null ? ` <span class="na">(${Number(p.review_count).toLocaleString()})</span>` : ""}`;
     const price = fmtPrice(p.price, p.currency);
     return `<tr data-pid="${items.indexOf(p)}"${enter ? ` class="row-in" style="--i:${Math.min(rows.indexOf(p), 12)}"` : ""}>
@@ -1711,7 +1708,7 @@ function renderTable() {
       <td class="rating rating-col" data-label="별점">${rating}</td>
       <td class="pc-cell" data-label="장점">${list(p.pros, "pros", DASH)}</td>
       <td class="pc-cell" data-label="단점">${list(p.cons, "cons", DASH)}</td>
-      <td class="link">${url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">상품 보기</a>` : unverifiedUrl(p) ? uvLink(unverifiedUrl(p), "상품 보기") : findLink(p)}</td></tr>`;
+      <td class="link">${url ? shopLink(url) : findLink(p)}</td></tr>`;
   }).join("") || `<tr class="filter-empty"><td colspan="7">필터 조건에 맞는 상품이 없어요 · <button type="button" class="text-btn" data-act="reset-filter">필터 초기화</button></td></tr>`;
   restoreAiBadge();   // 정렬로 표를 다시 그려도 "AI 추천" 배지 유지
 }
@@ -3142,7 +3139,7 @@ function wishItem(w) {
     <input type="checkbox" data-key="${esc(w.key)}" ${on ? "checked" : ""} ${locked ? "disabled" : ""}
       aria-label="${esc(w.model)} 비교하기에 추가" title="${locked ? "비교는 2개까지 고를 수 있어요" : "비교하기"}">
     <div class="wish-info"><span class="brand">${esc(w.brand)}</span><b>${esc(w.model)}</b>${isOverseas(w) ? OVS_BADGE : ""}
-      <div class="wish-meta">${meta}${url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">상품 보기</a>` : ""}</div></div>
+      <div class="wish-meta">${meta}${url ? shopLink(url) : ""}</div></div>
     <button type="button" class="wish-del" data-key="${esc(w.key)}" aria-label="${esc(w.model)} 찜 삭제" title="삭제">×</button></div>`;
 }
 
@@ -3231,7 +3228,7 @@ function openCompare(items, pickIndex = null) {
         <dt>별점</dt><dd class="${higher ? "win" : ""}">${fmtRating(w) ?? NA}${higher ? winTag("더 높음") : ""}</dd>
         <dt>장점</dt><dd>${list(w.pros, "pros")}</dd>
         <dt>단점</dt><dd>${list(w.cons, "cons")}</dd>
-        <dt>링크</dt><dd>${url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">상품 보기 →</a>` : findLink(w)}</dd>
+        <dt>링크</dt><dd>${url ? shopLink(url) : findLink(w)}</dd>
       </dl></div>`;
   };
   $("cmpBody").innerHTML = col(a, b, 0) + '<div class="cmp-vs">VS</div>' + col(b, a, 1);
@@ -3287,12 +3284,6 @@ $("cmpAsk").addEventListener("click", () => {
 });
 
 refreshWish();
-
-// 확인 불가 링크: 열기 전에 안내
-document.addEventListener("click", e => {
-  const a = e.target.closest("a.uv-link");
-  if (a && !confirm(`${UV_TIP}.\n쇼핑몰이 서버 접속을 막아서 상품 페이지가 맞는지 확인하지 못했어요.\n열어서 직접 확인할까요?`)) e.preventDefault();
-});
 
 // ---------- 해외구매 배지 ----------
 
