@@ -1588,6 +1588,20 @@ def admin_gemini_check():
     return resp
 
 
+@app.get("/admin/shop-check")
+def admin_shop_check():
+    """admin 전용: 다나와 상품 페이지 하나를 직접/중계(Apps Script)로 열어
+    {url, direct: {result, rating_ok, ms}, proxy: {…}, proxy_in_search}. 페이지 내용·비밀값은 안 돌려줌."""
+    err = require_admin()
+    if err:
+        return err
+    out = links.shop_check()
+    app.logger.info("shop-check 직접 %s · 중계 %s", out["direct"]["result"], out["proxy"]["result"])
+    resp = jsonify(out)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 @app.get("/admin/stats")
 def admin_stats_api():
     """관리자 대시보드 데이터. 토큰 확인 → profiles.role이 admin인지 새로 확인 → SERVICE 키로 읽어서 정리.

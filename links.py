@@ -20,6 +20,10 @@
       그 사이트 링크는 지우지 않고 product["url_status"] = "unverifiable"(확인 불가)로 남긴다.
       product["shop_url"](다른 쇼핑몰 상품 페이지)이 있으면 원래 링크가 안 될 때 그 주소로 확인한다.
 
+중계(Apps Script): 직접 접속이 403·차단이면(Render에서 차단으로 알려진 사이트면 바로) proxy/gemini_proxy.gs의
+      "fetch"로 Google 서버에서 대신 연다. LINK_PROXY=1 + GEMINI_PROXY_URL·GEMINI_PROXY_SECRET일 때만, PROXY_DOMAINS만.
+      중계로도 안 되면 예전과 같이 처리 (Render: 링크는 남기고 '확인 불가').
+
 기존 캐시 다시 검증: python links.py            (cache/와 demo/를 다시 검사해서 저장. 재검색은 하지 않음)
 기존 캐시 별점만 채우기: python links.py ratings cache demo   (검증된 링크의 페이지에서 별점만 다시 읽음)
 """
@@ -54,6 +58,11 @@ RETRY_REASONS = {"http_404", "http_410", "title_mismatch", "search_page"}   # �
 MAX_BYTES = 400_000    # 제목만 보면 되므로 페이지 앞부분만 읽음
 USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/131.0 Safari/537.36")
+# 중계(Apps Script)로 대신 열어도 되는 쇼핑몰 (proxy/gemini_proxy.gs PAGE_DOMAINS와 같게). 이 도메인과 하위 도메인만
+PROXY_DOMAINS = ("danawa.com", "gmarket.co.kr", "auction.co.kr", "11st.co.kr", "ssg.com", "lotteon.com",
+                 "coupang.com", "compuzone.co.kr")
+PROXY_TIMEOUT = 20     # 초. Apps Script는 시작이 느림
+SHOP_CHECK_URL = "https://prod.danawa.com/info/?pcode=106756001"   # 관리자 '쇼핑몰 접속 확인'용 다나와 상품 페이지 (demo 맥북)
 OLD_SEARCH_PREFIX = "https://search.danawa.com/dsearch.php"  # 예전 버전이 넣던 대체 링크
 
 
@@ -148,6 +157,93 @@ def fetch_page_info(url: str) -> tuple[str | None, str]:
         except (LookupError, UnicodeDecodeError):
             continue
     return raw.decode("utf-8", "ignore"), "ok"
+
+
+# ---------- 중계(Apps Script)로 대신 열기 ----------
+
+def proxy_config() -> tuple[str, str]:
+    return ((os.environ.get("GEMINI_PROXY_URL") or "").strip(), (os.environ.get("GEMINI_PROXY_SECRET") or "").strip())
+
+
+def proxy_enabled() -> bool:
+    """검색 중 링크 확인에 중계를 쓸지: LINK_PROXY=1 + 중계 주소·비밀값 (Apps Script를 새 버전으로 배포한 뒤 켬)."""
+    return os.environ.get("LINK_PROXY") == "1" and all(proxy_config())
+
+
+def proxy_allowed(url: str | None) -> bool:
+    u = urllib.parse.urlsplit(url or "")
+    host = (u.hostname or "").lower()
+    return u.scheme in ("http", "https") and not u.username and any(host == d or host.endswith("." + d) for d in PROXY_DOMAINS)
+
+
+def _proxy_post(payload: dict):
+    """Apps Script에 POST (302로 결과 주소로 보내면 GET으로 따라감) → JSON. 비밀값은 본문에만 (로그에 남기지 않음)."""
+    url, _ = proxy_config()
+    req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), method="POST",
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=PROXY_TIMEOUT) as r:
+        return json.loads(r.read().decode("utf-8") or "null")
+
+
+def fetch_via_proxy(url: str) -> tuple[str | None, str]:
+    """중계로 페이지 열기. (HTML 또는 None, 결과): ok / http_403 … / not_html / proxy_off / proxy_unauthorized /
+    proxy_not_updated(예전 배포: fetch를 모름) / proxy_denied(허용 도메인 아님) / timeout / proxy_error."""
+    proxy, secret = proxy_config()
+    if not proxy or not secret:
+        return None, "proxy_off"
+    if not proxy_allowed(url):
+        return None, "proxy_denied"
+    try:
+        out = _proxy_post({"secret": secret, "action": "fetch", "url": url})
+    except (TimeoutError, socket.timeout):
+        return None, "timeout"
+    except Exception as e:
+        if isinstance(getattr(e, "reason", None), (TimeoutError, socket.timeout)):
+            return None, "timeout"
+        return None, "proxy_error"
+    if not isinstance(out, dict) or not isinstance(out.get("body"), dict):
+        return None, "proxy_error"
+    body, status = out["body"], out.get("status")
+    err = body.get("error") if isinstance(body.get("error"), dict) else None
+    if err:
+        kind = err.get("status")
+        return None, {"PROXY_UNAUTHORIZED": "proxy_unauthorized", "INVALID_ARGUMENT": "proxy_not_updated",
+                      "PROXY_URL_NOT_ALLOWED": "proxy_denied"}.get(kind, f"http_{status}" if status else "proxy_error")
+    code = body.get("status_code") or status
+    if code != 200:
+        return None, f"http_{code}"
+    if "html" not in (body.get("content_type") or "html") or not isinstance(body.get("html"), str) or not body["html"]:
+        return None, "not_html"
+    return body["html"], "ok"
+
+
+def check_via_proxy(url: str, model: str) -> str | None:
+    """중계로 열어서 상품 상세 페이지가 맞으면 페이지 내용. 실패면 None (원래 결과는 호출한 쪽이 유지)."""
+    if not proxy_enabled() or not proxy_allowed(url):
+        return None
+    page, reason = fetch_via_proxy(url)
+    if page is not None and not title_has_model(page_titles(page), model):
+        page, reason = None, "captcha" if looks_like_captcha(page) else "title_mismatch"
+    if page is None:
+        log.warning("중계로도 확인 못 함: %s → %s", url.split("?")[0], reason)
+        return None
+    log.info("중계로 확인함: %s", url.split("?")[0])
+    if RESULT_HOOK:
+        try:
+            RESULT_HOOK(site_name(url), "ok")
+        except Exception:
+            pass
+    return page
+
+
+def shop_check(url: str = SHOP_CHECK_URL) -> dict:
+    """관리자 '쇼핑몰 접속 확인': 직접/중계로 한 번씩 열어 결과(ok·http_403 …)·별점 읽기 성공 여부·시간만 (내용은 안 돌려줌)."""
+    def one(fetch):
+        t = time.time()
+        page, reason = fetch(url)
+        rating, _ = extract_rating(page or "", url)
+        return {"result": reason, "rating_ok": rating is not None, "ms": round((time.time() - t) * 1000)}
+    return {"url": url, "direct": one(fetch_page_info), "proxy": one(fetch_via_proxy), "proxy_in_search": proxy_enabled()}
 
 
 def fetch_page(url: str) -> str | None:
@@ -383,8 +479,13 @@ def _check(url: str | None, model: str, batch: dict | None) -> tuple[str | None,
         site = site_name(url)
         if (site in skip_sites() or site_remembered_blocked(site)
                 or (batch is not None and site in batch["blocked"])):
-            return None, "skipped_blocked"
+            page = check_via_proxy(url, model)            # 직접 접속은 건너뛰고 중계로만 (켜져 있을 때)
+            return (page, "ok") if page is not None else (None, "skipped_blocked")
     page, reason = check_page_info(url, model)
+    if page is None and url and reason in BLOCK_REASONS:   # 직접 접속이 403·차단 → 중계로 한 번 더
+        proxied = check_via_proxy(url, model)
+        if proxied is not None:
+            page = proxied                                 # reason은 차단 그대로 → 같은 검색의 나머지는 바로 중계로
     if url and block_mode() and reason in BLOCK_REASONS:
         site = site_name(url)
         if batch is not None:
@@ -392,7 +493,7 @@ def _check(url: str | None, model: str, batch: dict | None) -> tuple[str | None,
         if reason in ("http_403", "captcha") or site_blocked(url):
             if not site_remembered_blocked(site):
                 remember_block(site)                # 다음 검색에서도 30분 동안 바로 '확인 불가'
-    return page, reason
+    return page, ("ok" if page is not None else reason)
 
 
 def verify_product(p: dict, finalize: bool = True, batch: dict | None = None) -> bool:
