@@ -598,6 +598,10 @@
   .wish-info b.watch-title { word-break: keep-all; overflow-wrap: anywhere; }
   .deal-hint { margin: 8px 0 0; font-size: 13px; text-align: center; }
   .deal-hint[hidden] { display: none; }
+  /* 비로그인 안내: 검색창 바로 아래 작은 글씨 한 줄 (로그인하면 숨김) */
+  .login-hint { margin: 6px 0 0; font-size: 13px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .login-hint[hidden] { display: none; }
+  @media (max-width: 520px) { .login-hint { font-size: 12px; } .login-hint .more { display: none; } }
   .watch-confirm { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); }
   .watch-confirm[hidden] { display: none; }
   .watch-confirm p { margin: 0; font-size: 14px; word-break: keep-all; }
@@ -770,6 +774,7 @@
     <input type="search" id="q" placeholder="예: 무선 청소기" aria-label="상품명 검색" required maxlength="100" autofocus>
     <button id="btn">검색</button>
   </form>
+  <p class="na login-hint" id="loginHint" hidden>🔒 새 검색은 로그인 후 쓸 수 있어요<span class="more"> · 최근 검색 결과는 바로 볼 수 있어요</span> · <button type="button" class="text-btn" data-auth="login">로그인</button></p>
   <div class="cond-row">
     <input type="text" id="c" maxlength="100" placeholder="원하는 조건 (선택) · 예: 디자인이 귀여운, 저소음, 5만원 이하, 화이트 색상">
     <div class="cond-chips" id="condChips">
@@ -2578,6 +2583,7 @@ async function authToken() {
 
 function renderAuth() {
   $("loginBtn").hidden = !!authUser;
+  $("loginHint").hidden = !!authUser;   // 비로그인 안내 줄 (FIRST-1)
   $("userBox").hidden = !authUser;
   const name = authUser ? String(authUser.email || "").split("@")[0] : "";
   $("userName").textContent = name;   // textContent: 이메일에 이상한 글자가 있어도 실행 안 됨
